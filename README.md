@@ -16,6 +16,9 @@
 
 **Muse-RPs** is a private roleplay Space for Muse, focused on long conversations with characters that remember. The main goal is to keep character, scene and memory under the owner's control: characters are imported or created from blank templates, each chat carries its own living memory, and a master file holds the general rules every character follows — with declared strength, so a character can override a default without breaking a hard rule.
 
+
+> **⚠️ Alpha — not ready for everyday use yet.** The current interface and visual design do not represent the final version; expect rough edges, unfinished screens and breaking changes between releases.
+
 The installation starts **empty**. No character, chat, memory or API key ships with the project; everything you import or create stays in your own account.
 
 ## Legend
