@@ -1,0 +1,850 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+}
+
+/* Visual do chat desenhado pelo usuário (styles.scss dele, convertido):
+   painéis escuros translúcidos sobre o fundo desfocado, cápsulas, retrato
+   grande flutuando com degradê. O desenho é escuro nos dois esquemas. */
+:root {
+  color-scheme: dark;
+  --bg: #141414;
+  --surface: #1f1f1f;
+  --surface2: #262626;
+  --text: #f0f0f0;
+  --dim: #afafaf;
+  --border: #3b3b3b;
+  --accent: #9d6bff;
+  --on-accent: #ffffff;
+  --danger: #ff6b5e;
+  --diretor: #ff7a1a;
+  --base: rgba(31, 31, 31, 0.94);
+  --painel: rgba(31, 31, 31, 0.76);
+  --capsula: rgb(27, 27, 27);
+  --capsula-borda: rgb(68, 68, 68);
+  --hover: rgba(95, 65, 10, 0.39);
+  /* Cores da sidebar desenhada pelo dono (cores.scss dele) */
+  --baseBlack: #1b1b1b;
+  --baseLitterBlack: #1d1d1d;
+  --bordas: #3b3b3b;
+  --selecao: #cc8501;
+  --selecao-transparente: rgba(231, 159, 3, 0.18);
+  --largura: min(880px, calc(100% - 16px));
+  --largura-topo: min(920px, calc(100% - 16px));
+  --radius: 10px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  /* A âncora de leitura é manual (App.tsx): a âncora nativa do navegador
+     disputava com ela e fazia a tela "subir" durante o streaming. */
+  html, body, .hatch-space-root, [data-generated-space-root] {
+    overflow-anchor: none;
+    scroll-behavior: auto !important;
+  }
+  body { font-family: Arial, Helvetica, sans-serif; background: var(--bg); }
+}
+
+.rp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-act { font-style: italic; color: color-mix(in srgb, var(--c, var(--accent)) 72%, var(--text)); }
+.rp-say { font-weight: 650; }
+.rp-ooc { opacity: .55; font-size: .92em; }
+
+/* ---- desenho do usuário: topo, conversa, mensagens, caixa de digitar ---- */
+.topo {
+  width: var(--largura-topo);
+  min-height: 60px;
+  flex-shrink: 0;
+  margin-inline: auto;
+  background-color: var(--base);
+  border-radius: 0 0 10px 10px;
+  border: 1px solid var(--border);
+  border-top: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px;
+}
+.container-topo { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.capsular {
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 5px;
+  background-color: var(--capsula);
+  border: solid 1px var(--capsula-borda);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 9px;
+  cursor: pointer;
+}
+.capsular:hover { background-color: var(--hover); }
+.capsular svg { width: 20px; height: 20px; flex-shrink: 0; }
+.capsular img, .capsular video { width: 30px; height: 30px; object-fit: cover; border-radius: 5px; }
+.capsular[aria-pressed="true"] { border-color: var(--accent); }
+
+.conversa {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 120, 120, 0.35) transparent;
+  overflow-anchor: none;
+  padding-top: 10px;
+}
+
+.mensagem {
+  position: relative;
+  width: var(--largura);
+  min-height: 350px;
+  margin: 0 auto 10px;
+  border-radius: 10px;
+  background: var(--painel);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  color: rgb(240, 240, 240);
+  overflow: hidden;
+}
+.mensagem-diretor {
+  background: rgba(66, 34, 8, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.45);
+}
+/* Surgimento da mensagem nova (só a que aparece durante o uso; quem
+   decide é o App.tsx). Só opacity/transform: não muda altura nem
+   layout, então o scroll ancorado não sente nada. Intensidade vem
+   das configurações (suave/normal/desligada). */
+@keyframes mensagem-surge-suave {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mensagem-surge-normal {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.surge-suave { animation: mensagem-surge-suave 320ms ease-out both; }
+.surge-normal { animation: mensagem-surge-normal 480ms ease-out both; }
+.mensagem .foto-bot, .mensagem .foto-player {
+  width: 210px;
+  height: 340px;
+  object-fit: cover;
+}
+/* Degradê transparente fundindo o retrato no painel (bot: direita e
+   embaixo; player espelhado: esquerda e embaixo, sem espelhar a imagem). */
+.foto-bot {
+  float: left;
+  margin-right: 10px;
+  -webkit-mask-image: linear-gradient(90deg, #000 52%, transparent 100%), linear-gradient(180deg, #000 68%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, #000 52%, transparent 100%), linear-gradient(180deg, #000 68%, transparent 100%);
+  mask-composite: intersect;
+}
+.foto-player {
+  float: right;
+  margin-left: 10px;
+  -webkit-mask-image: linear-gradient(270deg, #000 52%, transparent 100%), linear-gradient(180deg, #000 68%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(270deg, #000 52%, transparent 100%), linear-gradient(180deg, #000 68%, transparent 100%);
+  mask-composite: intersect;
+}
+.mensagem-cabecalho {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  margin: 0 10px;
+  border-bottom: 1px solid rgb(46, 46, 46);
+}
+.mensagem-player .mensagem-cabecalho { flex-direction: row-reverse; }
+/* Texto do jogador alinhado à esquerda como o do personagem: alinhado à
+   direita, o lado onde a leitura começa ficava quebrado/irregular. A
+   foto continua à direita e o nome encostado nela no cabeçalho. */
+.mensagem-player .mensagem-texto { text-align: left; }
+.mensagem-info, .mensagem-opcoes { display: flex; align-items: center; gap: 8px; margin-top: 3px; flex-wrap: wrap; }
+.mensagem-info { min-width: 0; }
+.mensagem-opcoes { flex-wrap: nowrap; flex-shrink: 0; }
+.mensagem-info .nome { font-size: 1.1rem; font-weight: 600; }
+.mensagem-info .numero { font-size: 0.9rem; color: rgb(175, 175, 175); }
+.mensagem-info .data { font-size: 0.8rem; color: rgb(150, 150, 150); white-space: nowrap; }
+.mensagem-info .modelo { font-size: 0.78rem; color: rgb(135, 135, 135); white-space: nowrap; }
+.mensagem-diretor .mensagem-info .nome { color: var(--diretor); }
+.mensagem-opcoes button {
+  min-height: 22px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgb(200, 200, 200);
+  cursor: pointer;
+  padding: 0;
+}
+.mensagem-opcoes button:hover:not(:disabled) { background-color: var(--hover); color: white; }
+.mensagem-opcoes button:disabled { opacity: 0.35; cursor: default; }
+.mensagem-opcoes svg { width: 13px; height: 13px; }
+.mensagem-texto {
+  margin: 6px 10px 10px;
+  font-size: 1.08rem;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.paginacao {
+  position: absolute;
+  right: 10px;
+  bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.82rem;
+  color: rgb(200, 200, 200);
+  background: rgba(20, 20, 20, 0.55);
+  border-radius: 6px;
+  padding: 1px 4px;
+}
+.mensagem-player .paginacao { right: auto; left: 10px; }
+.paginacao button {
+  min-height: 20px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0;
+  border-radius: 4px;
+}
+.paginacao button:hover:not(:disabled) { background-color: var(--hover); color: white; }
+.paginacao button:disabled { opacity: 0.3; cursor: default; }
+
+/* Edição inline (barras salvar/cancelar em cima e embaixo) */
+.mensagem-edicao { display: flow-root; padding: 0 10px 8px; }
+.mensagem-edicao textarea {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  padding: 8px;
+  resize: vertical;
+  background-color: #1b1b1b;
+  color: rgb(240, 240, 240);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 1.05rem;
+  outline: none;
+}
+.barra-edicao { display: flex; justify-content: flex-end; gap: 8px; padding: 6px 0; }
+.barra-edicao button {
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: #1b1b1b;
+  color: white;
+  cursor: pointer;
+  font-size: 0.88rem;
+}
+.barra-edicao button:hover:not(:disabled) { background-color: var(--hover); }
+.barra-edicao button:disabled { opacity: 0.45; cursor: default; }
+.barra-edicao .salvar { border-color: rgb(150, 105, 25); }
+
+/* Caixa de digitar */
+.caixa-digitar {
+  width: var(--largura-topo);
+  min-height: 100px;
+  padding: 10px;
+  flex-shrink: 0;
+  margin-inline: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-radius: 10px 10px 0 0;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  background-color: var(--base);
+}
+.caixa-digitar .capsular { width: 48px; height: 57px; min-height: 57px; border-radius: 10px; overflow: hidden; padding: 0; }
+.caixa-digitar .capsular img, .caixa-digitar .capsular video { width: 100%; height: 100%; object-fit: cover; border-radius: 0; }
+.caixa-digitar .container-dialogo { color: white; display: flex; gap: 10px; align-items: center; }
+.caixa-digitar .escrever { position: relative; flex: 1; min-width: 0; }
+.caixa-digitar .escrever textarea {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  height: 72px;
+  max-height: 144px;
+  background-color: var(--base);
+  outline: none;
+  border: solid 1px var(--border);
+  border-radius: 10px;
+  padding: 8px 44px 8px 10px;
+  color: rgb(228, 228, 228);
+  font-size: 1rem;
+  resize: none;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #444 transparent;
+}
+.caixa-digitar .escrever textarea::placeholder { color: rgb(140, 140, 140); }
+/* Modo diretor ligado (captura do dono): SÓ o campo interno de escrita
+   fica laranja — borda viva, fundo marrom/laranja escuro translúcido,
+   texto/placeholder claros. Barra externa, menu, brilho, enviar e
+   avatar permanecem escuros como no modo normal. */
+.caixa-digitar.modo-diretor-ativo .escrever textarea {
+  border-color: var(--diretor);
+  background-color: rgba(74, 38, 6, 0.55);
+  color: #f5ead9;
+  box-shadow: 0 0 0 1px rgba(255, 122, 26, 0.35);
+}
+.caixa-digitar.modo-diretor-ativo .escrever textarea::placeholder { color: #e8dccf; }
+.acoes-texto {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.acoes-texto button {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: rgb(200, 200, 200);
+  cursor: pointer;
+  padding: 0;
+}
+.acoes-texto button:hover:not(:disabled) { background-color: var(--hover); color: white; }
+.acoes-texto button:disabled { opacity: 0.35; cursor: default; }
+.acoes-texto button.ativo { background-color: transparent; color: var(--diretor); }
+.acoes-texto svg { width: 17px; height: 17px; }
+.enviar.parar { border-color: var(--danger); color: var(--danger); }
+
+/* Sugestões do / ({char}/{user}): caixinha acima da caixa de digitar,
+   nas cores normais/neutras do site — nada de laranja aqui, laranja é
+   só do diretor. A destacada (cinza mais claro + contorno) é a que o
+   Enter ou o Tab aceita. */
+.slash-sugestoes {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 60;
+  width: min(300px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.slash-sugestoes button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(230, 230, 230);
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+.slash-sugestoes button.ativa {
+  background-color: #333333;
+  box-shadow: inset 0 0 0 1px #6e6e6e;
+}
+.slash-token { font-weight: 700; color: var(--text); flex-shrink: 0; }
+.slash-nome {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.slash-enter {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--dim);
+  border: 1px solid var(--bordas);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+/* Menu dos três pontinhos da mensagem + menus discretos */
+.menu-mensagem {
+  position: fixed;
+  z-index: 100;
+  min-width: 240px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  background-color: #1b1b1b;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.menu-mensagem button, .menu-mensagem label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(230, 230, 230);
+  font-size: 0.92rem;
+  text-align: left;
+  cursor: pointer;
+  min-height: 34px;
+}
+.menu-mensagem button:hover:not(:disabled), .menu-mensagem label:hover { background-color: var(--hover); }
+.menu-mensagem button:disabled { opacity: 0.45; cursor: default; }
+.menu-mensagem svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+/* Balões discretos: direção do dono, confirmação de memória e narrador
+   sozinho (sem nome, sem foto, só a ação). Ordem não vira conversa com
+   o diretor — o registro fica pequeno e quem aparece é a cena. */
+.mensagem-discreta {
+  position: relative;
+  width: var(--largura);
+  margin: 0 auto 10px;
+  border-radius: 10px;
+  padding: 7px 12px 9px;
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  color: rgb(240, 240, 240);
+}
+.mensagem-direcao {
+  border: 1px dashed rgba(255, 122, 26, 0.55);
+  background: rgba(66, 34, 8, 0.42);
+}
+.mensagem-confirmacao {
+  border: 1px solid rgba(255, 122, 26, 0.3);
+  background: rgba(66, 34, 8, 0.3);
+}
+.mensagem-narrador {
+  background: rgba(31, 31, 31, 0.55);
+  padding: 10px 16px 12px;
+}
+.discreta-cabecalho {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: rgb(150, 150, 150);
+}
+.discreta-rotulo { font-weight: 600; color: var(--diretor); }
+.mensagem-confirmacao .discreta-rotulo { color: #9fd89f; }
+.discreta-cabecalho .mensagem-opcoes { margin-left: auto; }
+.discreta-texto {
+  margin-top: 2px;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.mensagem-narrador .discreta-texto {
+  font-size: 1.04rem;
+  font-style: italic;
+  color: rgb(216, 216, 216);
+}
+/* Narração não é fala: sem o negrito do formatador de diálogo. */
+.mensagem-narrador .rp-say, .narrador-inline .rp-say, .narrador-bloco .rp-say { font-weight: 500; }
+/* Segmentos da mensagem em fluxo normal: o texto contorna o retrato
+   flutuante e continua por baixo dele, como jornal. Nada de flex aqui:
+   contêiner flex não contorna float. */
+.segmento-cena { display: block; margin-block: 0.45em; }
+.segmento-cena:first-child { margin-top: 0; }
+.segmento-cena:last-child { margin-bottom: 0; }
+/* Narrador dentro da mensagem do personagem (mundo muda e ele fala):
+   parte da mesma mensagem, com foto dele. Padrão do dono: só itálico
+   discreto, sem caixa. Opção nas configurações: caixa discreta. */
+.narrador-inline {
+  display: block;
+  margin-block: 0.45em;
+  font-style: italic;
+  color: rgb(196, 196, 196);
+}
+.narrador-inline:first-child { margin-top: 0; }
+.narrador-inline:last-child { margin-bottom: 0; }
+/* Caixa e linha são fragmentos por linha (inline + clone), não bloco:
+   bloco se estende por baixo do retrato flutuante e a caixa/linha
+   entrava na área da imagem. Fragmento acompanha cada linha do texto
+   contornando a foto e entrando por baixo dela. */
+.narrador-bloco {
+  display: inline;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  font-style: italic;
+  color: rgb(200, 200, 200);
+  /* Cor OPACA equivalente ao branco translúcido sobre o painel
+     escuro: fragmentos sobrepostos não acumulam transparência, então
+     a cor não fica mais forte onde os pedaços se encontram. */
+  background: #2a2a2a;
+  border-radius: 6px;
+  /* padding vertical maior que o respiro entre linhas: os fragmentos
+     se sobrepõem e a caixa lê como um bloco só seguindo o contorno,
+     sem invadir o retrato. */
+  padding: 0.3em 7px;
+}
+/* Variações para o dono ponderar nas configurações: cor própria do
+   narrador (verde-água legível no escuro, diferente da cor de ação do
+   personagem e do laranja do diretor), linha lateral e travessão. */
+.narrador-cor {
+  display: block;
+  margin-block: 0.45em;
+  font-style: italic;
+  color: #86d7c8;
+}
+.narrador-cor:first-child { margin-top: 0; }
+.narrador-cor:last-child { margin-bottom: 0; }
+.narrador-linha {
+  display: inline;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  font-style: italic;
+  color: rgb(205, 205, 205);
+  /* Idem: verde-água opaco equivalente, sem acumular na sobreposição. */
+  border-left: 3px solid rgb(108, 168, 157);
+  /* idem: fragmentos sobrepostos = barra vertical sólida e contínua,
+     sem pontilhado entre as linhas. */
+  padding: 0.3em 0 0.3em 8px;
+}
+.narrador-travessao {
+  display: block;
+  margin-block: 0.45em;
+  font-style: italic;
+  color: rgb(205, 205, 205);
+}
+.narrador-travessao::before { content: "— "; }
+.narrador-travessao:first-child { margin-top: 0; }
+.narrador-travessao:last-child { margin-bottom: 0; }
+.mensagem-narrador .rp-say, .narrador-cor .rp-say, .narrador-linha .rp-say,
+.narrador-travessao .rp-say { font-weight: 500; }
+/* Mensagem do dono com linhas :: de narrador: a estrutura digitada manda
+   no respiro — um Ctrl+Enter depois do :: volta ao normal sem margem
+   extra de parágrafo; linha em branco digitada vira o respiro. */
+.segmento-cena.segmento-usuario { margin-block: 0; }
+.segmento-usuario { display: block; }
+.segmento-usuario .narrador-inline, .segmento-usuario .narrador-cor,
+.segmento-usuario .narrador-travessao { margin-block: 0; }
+.linha-em-branco { display: block; height: 1em; }
+/* Prévia do narrador nas configurações: mesma mensagem do chat, com
+   retrato menor para caber no diálogo mantendo o contorno de jornal. */
+.previa-narrador .foto-bot { width: 118px; height: 196px; }
+.previa-retrato {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.9);
+  background: linear-gradient(160deg, #4a2f7a, #1d1430);
+}
+.previa-narrador .mensagem-texto { font-size: 1rem; }
+
+/* Direção / dentro de mensagem mista: laranja tracejado */
+.direcao-inline {
+  display: block;
+  margin-block: 0.45em;
+  border: 1px dashed var(--diretor);
+  background: rgba(255, 122, 26, 0.1);
+  border-radius: 10px;
+  padding: 6px 10px;
+  text-align: left;
+}
+.direcao-inline .rotulo { font-size: 0.75rem; font-weight: 600; color: var(--diretor); margin-bottom: 2px; }
+
+/* Celular: retrato menor, mensagem curta não vira gigante, nada estoura */
+@media (max-width: 640px) {
+  :root {
+    --largura: calc(100% - 10px);
+    --largura-topo: calc(100% - 10px);
+  }
+  .mensagem { min-height: 200px; }
+  .mensagem .foto-bot, .mensagem .foto-player { width: 118px; height: 196px; }
+  .mensagem-texto { font-size: 1rem; }
+  .mensagem-info .modelo { display: none; }
+  .caixa-digitar { min-height: 88px; padding: 8px; gap: 7px; }
+  .caixa-digitar .escrever textarea::placeholder { font-size: 0.82rem; line-height: 1.3; }
+  .caixa-digitar .capsular { width: 42px; height: 52px; min-height: 52px; }
+  .topo .capsular { min-width: 36px; height: 38px; min-height: 38px; padding: 0 7px; }
+}
+
+/* ---- sidebar esquerda desenhada pelo dono (index/styler/cores dele,
+   convertidos; ordem preservada: fechar, Criar, Logs do Chat, coleções,
+   Personas/Mundos, resultados, paginador, Navegar/Chat por último) ---- */
+.sidebar {
+  background-color: rgba(31, 31, 31, 0.95);
+  width: 240px;
+  border-radius: 10px;
+  border: 1px solid var(--bordas);
+  display: flex;
+  flex-direction: column;
+  color: white;
+  font-family: Arial, Helvetica, sans-serif;
+}
+.sidebar svg { width: 16px; height: 16px; }
+.close-sidebar {
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: white;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.close-sidebar:hover { background-color: var(--hover); }
+.container-sidebar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px;
+}
+.btn-sidebar {
+  background-color: var(--baseBlack);
+  border: 1px solid var(--bordas);
+  margin-bottom: 7px;
+  border-radius: 10px;
+  width: 95%;
+  height: 35px;
+  min-height: 35px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  color: white;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-sidebar:first-child { margin-top: 20px; }
+.btn-sidebar:hover:not(:disabled) { background-color: var(--hover); }
+.btn-sidebar:disabled { opacity: 0.45; cursor: default; }
+.btn-sidebar.ativo { border-color: var(--selecao); background-color: var(--selecao-transparente); }
+.colecoes {
+  width: 95%;
+  height: 30px;
+  background-color: var(--baseBlack);
+  border: 1px solid var(--bordas);
+  border-radius: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  padding-top: 5px;
+  margin-bottom: 7px;
+  overflow: hidden;
+}
+.colecoes .container2 {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-direction: column;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  color: white;
+  cursor: pointer;
+  padding: 0;
+  min-height: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+/* Linha laranja embaixo = item ativo, uma por vez (comentário do dono) */
+.colecoes .container2::after {
+  display: block;
+  content: "";
+  background-color: transparent;
+  width: 54px;
+  max-width: 90%;
+  height: 2px;
+  margin: 0 auto;
+}
+.colecoes .container2.ativo { color: var(--selecao); }
+.colecoes .container2.ativo::after { background-color: var(--selecao); }
+.colecoes .container2:hover:not(:disabled) { color: var(--selecao); }
+.colecoes .container2:disabled { opacity: 0.55; cursor: default; }
+.colecoes#extra { justify-content: space-around; }
+/* Personagens/Mundos: mesma barrinha laranja do item ativo acima.
+   O texto é mais alto que o ícone, então encosta o conjunto embaixo
+   e aperta o respiro para a barrinha não ficar cortada pelo overflow. */
+.colecoes#extra .container2 { justify-content: flex-end; gap: 3px; line-height: 1.15; }
+.colecoes#extra .container2::after { width: 110px; flex-shrink: 0; }
+.colecoes-resultado {
+  width: 95%;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 120, 120, 0.35) transparent;
+}
+.colecoes-resultado .char {
+  width: 100%;
+  height: 56px;
+  background-color: var(--baseBlack);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 10px;
+  border: solid 1px var(--bordas);
+  padding: 0 10px;
+  gap: 5px;
+  margin-top: 10px;
+}
+.colecoes-resultado .char:hover { background-color: var(--selecao-transparente); }
+.colecoes-resultado .char.ativo {
+  background-color: var(--selecao-transparente);
+  border-color: var(--selecao);
+}
+.colecoes-resultado .char .icone {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.colecoes-resultado .char .icone img,
+.colecoes-resultado .char .icone video {
+  object-fit: cover;
+  width: 40px;
+  height: 40px;
+}
+.colecoes-resultado .char .name {
+  flex: 1;
+  min-width: 0;
+  color: white;
+  font-weight: 600;
+  font-size: 0.9rem;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.char-abrir {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  color: white;
+  cursor: pointer;
+  padding: 0;
+  min-height: 0;
+}
+.char-abrir:disabled { opacity: 0.6; cursor: default; }
+.char-detalhes {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: white;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.char-detalhes:hover { background-color: var(--hover); }
+.paginator {
+  display: flex;
+  width: 95%;
+  height: 30px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  justify-content: space-between;
+  flex-shrink: 0;
+  margin-bottom: 7px;
+}
+.paginator button {
+  width: 35px;
+  height: 20px;
+  min-height: 20px;
+  background-color: var(--baseBlack);
+  justify-content: center;
+  display: flex;
+  align-items: center;
+  margin-top: 10px;
+  border-radius: 5px;
+  border: 1px solid var(--bordas);
+  color: white;
+  cursor: pointer;
+  padding: 0;
+}
+.paginator button:hover:not(:disabled) { background-color: var(--hover); }
+.paginator button:disabled { opacity: 0.35; cursor: default; }
+.menu-opitions {
+  margin-top: auto;
+  width: 100%;
+  height: 45px;
+  min-height: 45px;
+  background-color: var(--base);
+  border-radius: 0 0 10px 10px;
+  border-top: 2px solid var(--bordas);
+  overflow: hidden;
+  display: flex;
+  flex-shrink: 0;
+}
+.menu-opitions .escolhas {
+  width: 50%;
+  height: 100%;
+  background-color: var(--baseLitterBlack);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  border: none;
+  cursor: pointer;
+  min-height: 0;
+}
+.menu-opitions .escolhas:disabled { opacity: 0.55; cursor: default; }
+.menu-opitions .escolhas.ativo { background-color: var(--bordas); }
