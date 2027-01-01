@@ -54,6 +54,9 @@ export interface ParsedCard {
   // Cor favorita declarada na ficha (Contra-regra só lê e organiza;
   // aplicar/manual/imagem é decisão da action, com relatório).
   favoriteColor: FavoriteColor | null;
+  // Cor gravada por uma exportação do próprio Space
+  // (extensions.muse.color): volta exata ao reimportar CharX/JSON/PNG.
+  museColor: string | null;
 }
 
 const uid = () => crypto.randomUUID();
@@ -389,7 +392,7 @@ function loreFrom(rawBook: unknown, layers: PackageLayers, report: ImportReport,
   }
 }
 
-function baseReport(format: string): ImportReport {
+export function baseReport(format: string): ImportReport {
   return {
     format, mapped: [], transformed: [], excluded: [], unsupported: [],
     injectionSuspects: [], conflictsWithMaster: [], unclassified: [],
@@ -401,7 +404,7 @@ function baseReport(format: string): ImportReport {
 // Contra-regra (três pilhas) + prévia das instruções do card com
 // {{original}} expandido. Afirmações atômicas ficam por dentro, sem
 // virar fila.
-function finalizeLayers(layers: PackageLayers, report: ImportReport) {
+export function finalizeLayers(layers: PackageLayers, report: ImportReport) {
   layers.blocks = deriveBlocks(layers);
   layers.contraRegra = {
     status: "proposed",
@@ -618,7 +621,17 @@ export function parseJsonCard(raw: unknown, source: CardSource = "json"): Parsed
       `extensions.wyvern preservado inativo (${wyvernExtras.join(", ")}): saudações avançadas/config de horário do Wyvern não são aplicadas`);
   }
   const otherExt = Object.keys(ext).filter((k) =>
-    !["depth_prompt", "visual_description", "wyvern", "secrets", "persona", "memoria"].includes(k));
+    !["depth_prompt", "visual_description", "wyvern", "secrets", "persona", "memoria", "muse"].includes(k));
+  // Exportação do próprio Space grava slug/cor em extensions.muse:
+  // a cor volta exata na reimportação (decisão final é da action).
+  const museExt = (ext.muse && typeof ext.muse === "object"
+    ? ext.muse : {}) as Record<string, unknown>;
+  const museColorRaw = asString(museExt.color);
+  const museColor = /^#[0-9a-fA-F]{6}$/.test(museColorRaw)
+    ? museColorRaw.toLowerCase() : null;
+  if (museColor) {
+    report.mapped.push(`extensions.muse → cor do personagem ${museColor} (exportação do Space de RP)`);
+  }
   if (otherExt.length > 0) {
     report.unsupported.push(`extensions preservadas inativas (${otherExt.join(", ")})`);
   }
@@ -661,7 +674,7 @@ export function parseJsonCard(raw: unknown, source: CardSource = "json"): Parsed
   }
   finalizeLayers(layers, report);
   return {
-    name, format, layers, report, favoriteColor,
+    name, format, layers, report, favoriteColor, museColor,
     manifest: {
       format, spec: spec || null,
       specVersion: asString(root.spec_version) || null,
@@ -760,6 +773,7 @@ export function parseTextCard(text: string, nameOverride: string): ParsedCard {
   finalizeLayers(layers, report);
   return {
     name, format: "texto-colado", layers, report, favoriteColor,
+    museColor: null,
     manifest: { format: "texto-colado", importerVersion: 4 },
   };
 }
@@ -803,7 +817,12 @@ export function extractPngCard(bytes: Uint8Array): unknown | null {
   }
   if (!found) return null;
   try {
-    return JSON.parse(atob(found)) as unknown;
+    // Base64 do JSON em UTF-8: atob sozinho entrega latin1 e os
+    // acentos viram mojibake ("São" → "SÃ£o"); decodifica os bytes.
+    const bin = atob(found);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     try { return JSON.parse(found) as unknown; } catch { return null; }
   }
@@ -836,7 +855,7 @@ const CRC_TABLE = (() => {
   }
   return table;
 })();
-function crc32(bytes: Uint8Array): number {
+export function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
   for (const byte of bytes) {
     crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
@@ -860,12 +879,13 @@ interface ZipEntry {
   crc: number; localOffset: number;
 }
 
-async function inflateRaw(data: Uint8Array, expectedSize: number): Promise<Uint8Array> {
+async function inflateRaw(data: Uint8Array, expectedSize: number,
+  label = "CharX"): Promise<Uint8Array> {
   const DS = (globalThis as {
     DecompressionStream?: new (format: string) =>
       TransformStream<Uint8Array, Uint8Array>;
   }).DecompressionStream;
-  if (!DS) throw new Error("Este servidor não consegue descompactar o CharX (deflate indisponível). Importe o Download JSON ou PNG.");
+  if (!DS) throw new Error(`Este servidor não consegue descompactar o ${label} (deflate indisponível). Importe o Download JSON ou PNG.`);
   const stream = new DS("deflate-raw");
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
@@ -878,7 +898,7 @@ async function inflateRaw(data: Uint8Array, expectedSize: number): Promise<Uint8
       if (!value) continue;
       total += value.length;
       if (total > expectedSize || total > CHARX_MAX_ENTRY_BYTES) {
-        throw new Error("CharX recusado: entrada descompactada maior que o declarado (possível zip bomb).");
+        throw new Error(`${label} recusado: entrada descompactada maior que o declarado (possível zip bomb).`);
       }
       chunks.push(value);
     }
@@ -889,8 +909,8 @@ async function inflateRaw(data: Uint8Array, expectedSize: number): Promise<Uint8
     await reading;
   } catch (err) {
     await reader.cancel().catch(() => undefined);
-    if (err instanceof Error && err.message.startsWith("CharX recusado")) throw err;
-    throw new Error("CharX corrompido: falha ao descompactar uma entrada.");
+    if (err instanceof Error && err.message.startsWith(`${label} recusado`)) throw err;
+    throw new Error(`${label} corrompido: falha ao descompactar uma entrada.`);
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -898,8 +918,14 @@ async function inflateRaw(data: Uint8Array, expectedSize: number): Promise<Uint8
   return out;
 }
 
-export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
-  const invalid = (why: string) => new Error(`CharX inválido: ${why}`);
+// Abertura segura de zip (CharX e pacote Muse .muse): limites de
+// tamanho/entradas, sem path traversal, sem link simbólico, sem
+// executar nada; extração confere tamanho e CRC de cada entrada.
+async function openZip(bytes: Uint8Array, label: string): Promise<{
+  entries: ZipEntry[];
+  extract: (entry: ZipEntry) => Promise<Uint8Array>;
+}> {
+  const invalid = (why: string) => new Error(`${label} inválido: ${why}`);
   if (bytes.length < 22) throw invalid("arquivo pequeno demais para ser um zip.");
   // End of central directory: procura a assinatura no fim do arquivo.
   let eocd = -1;
@@ -952,7 +978,7 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
     try { name = decoder.decode(bytes.subarray(nameStart, nameEnd)); }
     catch { throw invalid("nome de entrada não é UTF-8 válido."); }
     if (!safeZipName(name)) {
-      throw new Error(`CharX recusado: caminho perigoso dentro do zip (“${name.slice(0, 80)}”). Nada foi importado.`);
+      throw new Error(`${label} recusado: caminho perigoso dentro do zip (“${name.slice(0, 80)}”). Nada foi importado.`);
     }
     if (seen.has(name)) throw invalid(`entrada duplicada (“${name.slice(0, 80)}”).`);
     seen.add(name);
@@ -965,7 +991,7 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
       throw invalid(`método de compressão não suportado (${method}) em “${name.slice(0, 80)}”.`);
     }
     if (((externalAttrs >>> 16) & 0o170000) === 0o120000) {
-      throw new Error(`CharX recusado: link simbólico dentro do zip (“${name.slice(0, 80)}”). Nada foi importado.`);
+      throw new Error(`${label} recusado: link simbólico dentro do zip (“${name.slice(0, 80)}”). Nada foi importado.`);
     }
     if (size > CHARX_MAX_ENTRY_BYTES) {
       throw invalid(`entrada “${name.slice(0, 80)}” maior que o limite de 16 MB descompactada.`);
@@ -975,7 +1001,7 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
       throw invalid("conteúdo descompactado acima do limite de 32 MB.");
     }
     if (compressedSize > 0 && size / compressedSize > 200) {
-      throw new Error("CharX recusado: taxa de compressão suspeita (possível zip bomb). Nada foi importado.");
+      throw new Error(`${label} recusado: taxa de compressão suspeita (possível zip bomb). Nada foi importado.`);
     }
     entries.push({ name, method, compressedSize, size, crc, localOffset });
     offset = nameEnd + extraLen + commentLen;
@@ -993,7 +1019,7 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
     }
     const raw = bytes.subarray(dataStart, dataEnd);
     const out = entry.method === 0 ? new Uint8Array(raw)
-      : await inflateRaw(new Uint8Array(raw), entry.size);
+      : await inflateRaw(new Uint8Array(raw), entry.size, label);
     if (out.length !== entry.size) {
       throw invalid(`tamanho descompactado não confere em “${entry.name.slice(0, 80)}”.`);
     }
@@ -1002,7 +1028,26 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
     }
     return out;
   };
+  return { entries, extract };
+}
 
+// Extrai só as entradas pedidas de um zip validado (pacote Muse).
+export async function readZipEntries(bytes: Uint8Array, label: string,
+  wanted: (name: string) => boolean): Promise<{
+    files: Map<string, Uint8Array>; entries: string[];
+  }> {
+  const { entries, extract } = await openZip(bytes, label);
+  const files = new Map<string, Uint8Array>();
+  for (const entry of entries) {
+    if (entry.name.endsWith("/") || !wanted(entry.name)) continue;
+    files.set(entry.name, await extract(entry));
+  }
+  return { files, entries: entries.map((e) => e.name) };
+}
+
+export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
+  const invalid = (why: string) => new Error(`CharX inválido: ${why}`);
+  const { entries, extract } = await openZip(bytes, "CharX");
   const cardEntry = entries.find((e) => e.name === "card.json");
   if (!cardEntry) {
     throw invalid("sem card.json na raiz — não é um CharX de personagem. Confira se baixou o Download CharX.");
@@ -1020,7 +1065,10 @@ export async function parseCharx(bytes: Uint8Array): Promise<CharxContents> {
 
   // Foto principal: caminho padrão do CharX; senão o asset icon que o
   // próprio card declara (uri embeded://...), sempre dentro do zip.
-  let iconEntry = entries.find((e) => e.name === "assets/icon/images/main.png");
+  let iconEntry = entries.find((e) => e.name === "assets/icon/images/main.png")
+    // CharX de outros sites pode trazer a foto principal em outra
+    // extensão (main.jpg/webp/gif) sem declarar asset no card.
+    ?? entries.find((e) => /^assets\/icon\/images\/main\.(png|jpe?g|webp|gif)$/i.test(e.name));
   if (!iconEntry) {
     const data = ((card as Record<string, unknown>)?.data ?? {}) as Record<string, unknown>;
     for (const rawAsset of asArray(data.assets)) {

@@ -28,6 +28,26 @@ export const versions = sqliteTable("versions", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+// Biblioteca de personas do jogador: fichas guardadas FORA do chat
+// (apagar um chat não limpa a ficha). Cada chat escolhe uma persona
+// (chats.persona_id) ou nenhuma; a escolhida entra no pacote de
+// contexto das respostas daquele chat. Com mais de uma ficha, criar
+// chat novo pede a escolha; com uma só, ela entra sem fricção.
+export const personas = sqliteTable("personas", {
+  id: text("id").primaryKey(),
+  // Nome da persona (vira o {user} do chat ao ser escolhida).
+  name: text("name").notNull(),
+  // Quem é a persona do jogador (jeito, papel na história).
+  persona: text("persona").notNull().default(""),
+  appearance: text("appearance").notNull().default(""),
+  likes: text("likes").notNull().default(""),
+  dislikes: text("dislikes").notNull().default(""),
+  // Extra/especial: qualquer outra coisa que quem está na cena deva saber.
+  extra: text("extra").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 export const chats = sqliteTable("chats", {
   id: text("id").primaryKey(),
   characterId: text("character_id").notNull(),
@@ -40,6 +60,16 @@ export const chats = sqliteTable("chats", {
   archived: integer("archived").notNull().default(0),
   // Nome de exibição do usuário neste chat ({user}); editável por chat.
   userName: text("user_name").notNull().default("Jogador"),
+  // Persona escolhida para este chat (biblioteca `personas`, fora do
+  // chat): entra no pacote de contexto das respostas deste chat.
+  // Null = sem persona neste chat.
+  personaId: text("persona_id"),
+  // LEGADO (ficha por chat, antes da biblioteca): texto migrado para
+  // `personas` na migração 0014 e mantido aqui só como cópia de
+  // segurança — nada lê nem escreve mais nestas colunas.
+  personaWho: text("persona_who").notNull().default(""),
+  personaRelation: text("persona_relation").notNull().default(""),
+  personaLimits: text("persona_limits").notNull().default(""),
   // Participantes ordenados (JSON: [{characterId, name}]); [0] é o principal
   // ({char}/{char1}), os demais são {char2}, {char3}... Vazio = só characterId.
   participants: text("participants").notNull().default("[]"),
@@ -134,7 +164,9 @@ export const bridgeJobs = sqliteTable("bridge_jobs", {
   kind: text("kind", { enum: ["scene", "agent"] }).notNull().default("scene"),
   // Respondente do trabalho (reservado multi-bot): chat + respondente.
   responderId: text("responder_id"),
-  action: text("action", { enum: ["send", "edit", "regenerate", "continue"] }).notNull().default("send"),
+  // auto = modo automático: o personagem continua a cena sozinho, em
+  // resposta nova (sem mensagem do jogador), decidindo pela ficha dele.
+  action: text("action", { enum: ["send", "edit", "regenerate", "continue", "auto"] }).notNull().default("send"),
   status: text("status", { enum: ["pending", "claimed", "done", "failed", "cancelled", "superseded"] }).notNull().default("pending"),
   // Congelados na criação: versão do contexto e caminho ativo (ids em ordem).
   versionId: text("version_id"),

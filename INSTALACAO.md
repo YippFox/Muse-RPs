@@ -1,10 +1,11 @@
-# Space de RP — manual de instalação (versão 0.2.4)
+# Space de RP — manual de instalação (versão 0.3.0)
 
 Este pacote instala o **Space de RP** em outro Muse: um aplicativo privado
 de conversas de roleplay com personagens importados, chats salvos por
 personagem, memória viva por chat, arquivo mestre de regras, importador de
-cards de personagem e três motores de resposta (ponte com o próprio Muse,
-API externa ou demonstração).
+cards de personagem, biblioteca de personas do jogador, exportação de
+personagem e três motores de resposta (ponte com o próprio Muse, API
+externa ou demonstração).
 
 > ## ⚠️ PARA O MUSE INSTALADOR — LEIA ANTES DE COMEÇAR
 >
@@ -34,7 +35,7 @@ Vem **só o projeto**:
 - as regras do projeto, como seed do arquivo mestre (seção própria abaixo);
 - modelos em branco para criar personagem do zero, sem importar;
 - um ícone genérico da interface;
-- este manual.
+- este manual e as notas `PATCH-0.2.4-para-0.3.0.md`.
 
 **Não vem** nenhum dado de uso: nenhum personagem, nenhum chat, nenhuma
 mensagem, nenhuma memória, nenhuma foto ou mídia de personagem, nenhum
@@ -47,6 +48,7 @@ zero, na sua conta.
 
 ```
 INSTALACAO.md              <- este manual
+PATCH-0.2.4-para-0.3.0.md  <- notas desta versão
 modelos/personagem/        <- modelos em branco p/ criar personagem do zero
   README.md, IDENTITY.md, SOUL.md, FICHA.md, MEMORIA.md,
   FALAS-INICIAIS.md, AVATAR.md
@@ -54,7 +56,7 @@ space-de-rp/               <- código-fonte do Space (é isto que se instala)
   space.json               <- nome/slug/runtime do Space
   package.json, bun.lock   <- dependências
   client/                  <- interface (React)
-  server/src/              <- actions, schema, compilador, importador, memória
+  server/src/              <- actions, schema, compilador, importador, exportador, memória
   drizzle/                 <- migrações do banco (criam o banco vazio + mestre)
   icon.webp                <- ícone genérico
 ```
@@ -284,6 +286,7 @@ nunca vira demonstração escondido.
    - **Character Card** JSON (V1/V2/V3, estilo SillyTavern);
    - **PNG com metadados** de card (`chara`/`ccv3`) — a imagem vira a foto;
    - **CharX** (`.charx`) — card + foto principal;
+   - **Muse Model** (`.muse`) — pacote próprio com os arquivos do Muse, aberturas, cor e mídia;
    - **texto colado com seções** (nome, descrição, personalidade, cenário,
      saudação etc.).
    Se o personagem estiver num site que oferece download do card
@@ -304,6 +307,12 @@ nunca vira demonstração escondido.
    nos RPs", o `{user}`) e, se quiser, por chat nas configurações do chat.
    Renomear é só o nome de exibição na cena — nunca muda o nome do sistema
    do personagem.
+
+6. **Exportar personagem:** no menu `⋯` do personagem no Histórico,
+   **Exportar personagem** baixa **CharX**, **JSON**, **PNG** com card
+   embutido ou **Muse Model** (`.muse`). O `.muse` guarda os arquivos
+   usados no Muse e a mídia para reimportar aqui; CharX/JSON/PNG seguem
+   o padrão de cards dos sites. O importador aceita os quatro formatos.
 
 Uso rápido dentro do chat:
 
@@ -380,6 +389,24 @@ Uso rápido dentro do chat:
   personagem arquivado pede desarquivar antes (engrenagem →
   Personagens arquivados).
 
+- **Personas do jogador:** o botão ao lado do enviar abre **Suas
+  personas**, uma biblioteca guardada fora dos chats. Sem nenhuma ficha,
+  aparece o botão de **+**. Os campos são **nome, persona, aparência,
+  gosta, não gosta e extra/especial**. Com mais de uma persona, criar um
+  chat novo pede qual usar; com uma só, ela entra direto e pode ser
+  trocada depois. A persona escolhida entra no contexto daquele chat.
+  Apagar um chat não apaga a persona; apagar uma persona só desliga os
+  chats que a usavam.
+- **Modo automático e Continuar:** o automático gera **cards novos do
+  personagem** em sequência, decidindo pela ficha dele, sem escrever pelo
+  jogador e sem deixar rascunho no campo. Durante a geração, o campo
+  continua livre para digitar e apagar; desligar ou apertar Parar para de
+  verdade. **Continuar** também cria um card novo, sem emendar o texto na
+  mensagem anterior.
+- **Foto animada e poster:** vídeo/GIF anima fora do chat. Dentro dele, o
+  card usa a foto parada atual do personagem como poster, e o fundo
+  desfocado usa a mesma imagem; sem foto parada, cai no primeiro frame.
+
 ## Criar personagem do zero (sem importar)
 
 Importar card é só um dos caminhos. O outro é o seu Muse **criar o
@@ -445,9 +472,10 @@ separada, dentro do Space, sem contaminar a ficha nem outros chats.
 - **Formatos e limites:** imagem PNG, JPG, GIF ou WebP até 8 MB; vídeo
   MP4 ou WebM até 20 MB. O tipo é conferido pelo conteúdo do arquivo.
 - **Animada só fora do chat:** vídeo/GIF se mexe na barra lateral, na
-  seleção e no topo; dentro do chat, o retrato de cada mensagem é o
-  primeiro quadro parado. Enquadre em retrato vertical, personagem na
-  metade esquerda — o retrato da mensagem é grande e funde no painel
+  seleção e no topo; dentro do chat, o retrato de cada mensagem usa a
+  foto parada atual como poster (e o fundo desfocado usa a mesma foto).
+  Sem foto parada, cai no primeiro quadro da animação. Enquadre em
+  retrato vertical, personagem na metade esquerda — o retrato da mensagem é grande e funde no painel
   com degradê.
 - **Aplicar:** na sincronização, `mediaBase64` define a mídia padrão.
   Depois, nas configurações do chat, **Trocar imagem** aplica uma mídia
@@ -556,11 +584,25 @@ existiu). Só faça com o dono pedindo e sabendo o que se perde.
 **Guia rápido de escolha:** já tem card de outro site → **importar**.
 Quer inventar junto com o Muse → **criar do zero** com os modelos.
 
-## Novidades da versão 0.2.4 (desde a 0.2.3)
+## Novidades da versão 0.3.0 (desde a 0.2.4)
 
 Notas de patch do que mudou da versão anterior para esta. Nada aqui
 muda o desenho de instalação: continua começando vazio, motor padrão
-em ponte, sem chave e sem nenhum dado de uso.
+em ponte, sem chave, sem persona semeada e sem nenhum dado de uso.
+
+- **Biblioteca de personas do jogador** fora dos chats, com botão de +
+  quando não existe nenhuma; campos nome, persona, aparência, gosta, não
+  gosta e extra/especial; escolha ao criar chat novo quando há mais de
+  uma; apagar chat não apaga a persona. Migrações `0013` e `0014`.
+- **Modo automático do personagem**: cards novos em sequência decidindo
+  pela ficha, sem gerar texto do jogador, com o campo livre durante a
+  geração e parada de verdade. **Continuar** em card novo.
+- **Exportar/importar personagem** em CharX, JSON, PNG com card embutido
+  e Muse Model (`.muse`), pelo menu do Histórico e pelo importador.
+- **Poster da foto atual**: animação fora do chat; foto parada atual no
+  card dentro do chat e no fundo desfocado.
+
+### Já vinha da 0.2.4
 
 - **Narrador em card próprio, no máximo 2 cards por turno**: pedido ao
   diretor de narrador + personagem falando gera dois cards em sequência
@@ -727,6 +769,12 @@ Regra permanente para o Muse desta conta:
 - [ ] **Rascunho e Logs:** digitar sem enviar, trocar de chat e voltar
       (o rascunho continua lá); nos Logs do Chat, renomear, arquivar e
       desarquivar um chat de teste pelo menu de três pontinhos.
+- [ ] **Persona, automático e exportação:** sem persona, o botão ao lado
+      do enviar mostra + e cria uma ficha; com duas personas, chat novo
+      pede qual usar; apagar um chat de teste não apaga a persona. Ligar
+      o automático gera card novo do personagem com o campo livre e parar
+      interrompe. Exportar um personagem de teste em CharX/JSON/PNG/.muse
+      e reimportar pelo menos um formato.
 - [ ] **Personagem do zero:** pedir ao seu Muse para criar um personagem
       de teste pelos modelos de `modelos/personagem/` (entrevista,
       preenchimento, mídia, sincronização) e conferir que ele aparece no
@@ -742,10 +790,9 @@ Quando receber um zip novo do projeto:
    partir do zip novo, preservando o banco e os arquivos (blobs) atuais.
    Migração nova entra como migração nova, para frente — nunca recriar o
    banco do zero nem rodar o seed do arquivo mestre por cima das suas
-   regras editadas. Nesta versão, quem vem da 0.2.3 roda só as
-   migrações `0010` (exceção do narrador pedido no mestre, acrescentada
-   sem reescrever a sua regra), `0011` (chat arquivado nos Logs) e
-   `0012` (grupo de turno dos dois cards).
+   regras editadas. Nesta versão, quem vem da 0.2.4 roda só as
+   migrações `0013` (ficha do jogador por chat) e `0014` (biblioteca de
+   personas, migrando fichas antigas sem semear persona nova).
 3. Confira que personagens, chats, memória e arquivo mestre continuam como
    estavam, e que a varredura de recuperação continua apontando para o
    Space certo.

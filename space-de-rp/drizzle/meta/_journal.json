@@ -85,6 +85,20 @@
       "when": 1798767331639,
       "tag": "0012_grupo_turno_dois_cards_narrador",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798778712825,
+      "tag": "0013_ficha_do_jogador_por_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798779795533,
+      "tag": "0014_biblioteca_de_personas_do_jogador",
+      "breakpoints": true
     }
   ]
 }

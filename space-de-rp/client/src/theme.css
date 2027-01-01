@@ -347,6 +347,12 @@
 .acoes-texto button:hover:not(:disabled) { background-color: var(--hover); color: white; }
 .acoes-texto button:disabled { opacity: 0.35; cursor: default; }
 .acoes-texto button.ativo { background-color: transparent; color: var(--diretor); }
+/* Modo automático ligado: roxo do site (laranja é só do diretor). */
+.acoes-texto button.automatico-ativo {
+  background-color: rgba(157, 107, 255, 0.2);
+  color: #c4a6ff;
+  box-shadow: inset 0 0 0 1px rgba(157, 107, 255, 0.65);
+}
 .acoes-texto svg { width: 17px; height: 17px; }
 .enviar.parar { border-color: var(--danger); color: var(--danger); }
 

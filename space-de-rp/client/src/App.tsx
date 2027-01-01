@@ -11,6 +11,7 @@ setFailureNoticeText((_e, m) => `Algo falhou: ${m}`);
 
 type State = ApiResponse<typeof api, "getState">;
 type Character = State["characters"][number];
+type Persona = State["personas"][number];
 type ChatView = ApiResponse<typeof api, "getChat">;
 type Msg = ChatView["messages"][number];
 type MemoryPanelData = ApiResponse<typeof api, "getMemoryPanel">;
@@ -602,7 +603,9 @@ function useReducedMotion() {
 
 // Primeiro frame parado de vídeo/GIF: dentro do chat o retrato NUNCA
 // anima (preferência do usuário); animação só fora do chat (chip,
-// barra lateral, seleção de personagem).
+// barra lateral, seleção de personagem). Só entra quando o personagem
+// não tem foto parada própria (posterUrl): havendo foto atual, é ela
+// que aparece no card — o frame da animação pode ser avatar antigo.
 function StillFrame({ src, kind, className, alt }: {
   src: string; kind: "video" | "gif"; className: string; alt: string;
 }) {
@@ -662,6 +665,11 @@ const CharacterMedia = memo(function CharacterMedia({ character, variant }: {
   const reduced = useReducedMotion();
   const cls = variant === "portrait" ? "foto-bot"
     : variant === "chip" ? "" : "h-10 w-10 shrink-0 rounded-md object-cover";
+  if (variant === "portrait" && character.posterUrl) {
+    // Card da mensagem: foto parada atual do personagem, mesmo com
+    // animação colocada por cima dela (a animação roda fora do chat).
+    return <img className={cls} src={character.posterUrl} alt={character.name} loading="eager" decoding="sync" />;
+  }
   if (character.mediaUrl && variant === "portrait") {
     if (character.mediaKind === "video") {
       return <StillFrame src={character.mediaUrl} kind="video" className={cls} alt={character.name} />;
@@ -674,7 +682,19 @@ const CharacterMedia = memo(function CharacterMedia({ character, variant }: {
     return <img className={cls} src={character.mediaUrl} alt={character.name} loading="eager" decoding="sync" />;
   }
   if (character.mediaUrl && character.mediaKind === "video" && !reduced) {
-    return <video className={cls} src={character.mediaUrl} autoPlay loop muted playsInline aria-label={`Mídia de ${character.name}`} />;
+    return <video className={cls} src={character.mediaUrl} poster={character.posterUrl ?? undefined}
+      autoPlay loop muted playsInline aria-label={`Mídia de ${character.name}`} />;
+  }
+  if (character.mediaUrl && reduced
+    && (character.mediaKind === "video" || /\.gif(\?|$)/i.test(character.mediaUrl))) {
+    // Movimento reduzido fora do chat: foto atual se houver, senão o
+    // primeiro frame parado — nunca um <img> apontando para vídeo.
+    if (character.posterUrl) {
+      return <img className={cls} src={character.posterUrl} alt={character.name} loading="lazy" />;
+    }
+    return <StillFrame src={character.mediaUrl}
+      kind={character.mediaKind === "video" ? "video" : "gif"}
+      className={cls} alt={character.name} />;
   }
   if (character.mediaUrl) {
     return <img className={cls} src={character.mediaUrl} alt={character.name} loading="lazy" />;
@@ -694,6 +714,7 @@ const CharacterMedia = memo(function CharacterMedia({ character, variant }: {
   && prev.character.color === next.character.color
   && prev.character.mediaUrl === next.character.mediaUrl
   && prev.character.mediaKind === next.character.mediaKind
+  && prev.character.posterUrl === next.character.posterUrl
   && prev.character.bundledMedia === next.character.bundledMedia);
 
 // Retrato da persona (jogador): inicial sobre degradê, como na referência.
@@ -759,10 +780,17 @@ export function App() {
   const closeSidebarOnMobile = useCallback(() => {
     if (window.innerWidth < 768) setSidebarOpen(false);
   }, []);
-  const [dialog, setDialog] = useState<null | "settings" | "backup" | "import" | "master" | "archived">(null);
+  const [dialog, setDialog] = useState<null | "settings" | "backup" | "import" | "master" | "archived" | "personas">(null);
   // Logs do Chat: lista de chats do personagem aberto, no lugar do chat.
   const [logsOpen, setLogsOpen] = useState(false);
   const [creatingFor, setCreatingFor] = useState<string | null>(null);
+  // Escolha de persona do chat novo (só aparece com mais de uma ficha
+  // na biblioteca): guarda o pedido até o dono escolher.
+  const [personaPick, setPersonaPick] = useState<{
+    characterId: string; characterName: string;
+    mode: "solo" | "clone" | "transplant" | "visitor";
+    resolve: (id: string | null) => void;
+  } | null>(null);
   const [importReviewId, setImportReviewId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   useEffect(() => {
@@ -789,7 +817,7 @@ export function App() {
     select: (mutation) => mutation.state.variables as { action?: string } | undefined,
   }).some((v) => v?.action === "send" || v?.action === "edit"
     || v?.action === "regenerate" || v?.action === "continue"
-    || v?.action === "branch");
+    || v?.action === "branch" || v?.action === "auto");
   const chat = useQuery({
     queryKey: ["chat", chatId],
     queryFn: () => api.getChat({ chatId: chatId ?? "" }),
@@ -855,6 +883,8 @@ export function App() {
   // Arquivados somem do Histórico; voltam pela engrenagem do topo.
   const archivedCharacters = state.data?.characters.filter((c) => c.archived) ?? [];
   const chats = state.data?.chats ?? [];
+  // Biblioteca de personas do jogador (fora dos chats).
+  const personas = state.data?.personas ?? [];
   const settings = state.data?.settings;
   // Rascunhos esperando (servidor + local, sem duplicar chat): a tela
   // inicial mostra onde há escrita não enviada, para nada ficar
@@ -913,15 +943,50 @@ export function App() {
     return [...mine]
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   }, [chats]);
+  // Criar chat novo: com mais de uma persona na biblioteca, aparece a
+  // escolha de qual persona usar neste chat; com uma só (ou nenhuma),
+  // cria direto sem fricção. Devolve o id do chat, ou null se o dono
+  // fechar a escolha sem criar.
+  const requestCreateChat = useCallback(async (
+    characterId: string,
+    mode: "solo" | "clone" | "transplant" | "visitor" = "solo",
+  ): Promise<string | null> => {
+    if (personas.length > 1) {
+      const characterName = characters.find((c) => c.id === characterId)?.name
+        ?? "personagem";
+      return new Promise<string | null>((resolve) => {
+        setPersonaPick({ characterId, characterName, mode, resolve });
+      });
+    }
+    const r = await api.createChat({
+      characterId, mode, personaId: personas[0]?.id ?? null,
+    });
+    return r.id;
+  }, [personas, characters]);
+  const finishPersonaPick = useCallback(async (personaId: string | null) => {
+    const pick = personaPick;
+    if (!pick) return;
+    setPersonaPick(null);
+    try {
+      const r = await api.createChat({
+        characterId: pick.characterId, mode: pick.mode, personaId,
+      });
+      pick.resolve(r.id);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Falha ao criar o chat.");
+      pick.resolve(null);
+    }
+  }, [personaPick]);
   // Chat exclusivo do personagem (solo), direto, sem seletor de tipo —
   // os outros tipos ficam para depois.
   const createSoloChat = useCallback(async (characterId: string) => {
     if (creatingFor) return;
     setCreatingFor(characterId);
     try {
-      const r = await api.createChat({ characterId, mode: "solo" });
+      const id = await requestCreateChat(characterId, "solo");
+      if (!id) return;
       setLogsOpen(false);
-      setChatId(r.id);
+      setChatId(id);
       closeSidebarOnMobile();
       invalidate();
     } catch (e) {
@@ -929,7 +994,7 @@ export function App() {
     } finally {
       setCreatingFor(null);
     }
-  }, [creatingFor, setChatId, closeSidebarOnMobile, invalidate]);
+  }, [creatingFor, requestCreateChat, setChatId, closeSidebarOnMobile, invalidate]);
   // Clicar no personagem: com chat, abre o alvo da regra acima; sem
   // chat, cria um direto.
   const openCharacter = useCallback((character: Character) => {
@@ -954,6 +1019,125 @@ export function App() {
       setNotice(e instanceof Error ? e.message : "Falha ao arquivar o personagem.");
     }
   }, [invalidate]);
+  // Exportar pelo ... do Histórico: CharX/JSON/PNG no padrão dos
+  // sites + Muse Model (.muse) próprio. Baixa o arquivo de verdade.
+  const exportCharacter = useCallback(async (
+    character: Character,
+    format: "charx" | "json" | "png" | "muse",
+  ) => {
+    try {
+      // Foto parada convertida para PNG aqui no navegador quando ela
+      // não é PNG ou mora só no cliente (poster embutido): é a base
+      // do PNG com card e do asset do CharX/pacote Muse.
+      let stillPngBase64: string | undefined;
+      const toB64 = (buf: Uint8Array) => {
+        let bin = "";
+        for (let i = 0; i < buf.length; i += 0x8000) {
+          bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+        }
+        return btoa(bin);
+      };
+      const canvasPng = async (draw: (cx: CanvasRenderingContext2D,
+        w: number, h: number) => void, width: number, height: number) => {
+        const scale = Math.min(1, 1024 / Math.max(width, height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const cx = canvas.getContext("2d");
+        if (!cx) return undefined;
+        draw(cx, canvas.width, canvas.height);
+        const png = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/png"));
+        return png ? toB64(new Uint8Array(await png.arrayBuffer())) : undefined;
+      };
+      // Poster guardado ou foto atual; vídeo sem poster vira o
+      // primeiro frame, como no retrato do card.
+      const stillUrl = character.posterUrl
+        ?? (character.mediaKind === "image" ? character.mediaUrl : null)
+        ?? null;
+      if (format !== "json" && stillUrl) {
+        try {
+          const res = await fetch(stillUrl);
+          if (res.ok) {
+            const bitmap = await createImageBitmap(await res.blob());
+            stillPngBase64 = await canvasPng(
+              (cx, w, h) => cx.drawImage(bitmap, 0, 0, w, h),
+              bitmap.width, bitmap.height);
+            bitmap.close();
+          }
+        } catch { /* servidor usa a foto guardada, se houver */ }
+      } else if (format !== "json" && character.mediaKind === "video"
+        && character.mediaUrl) {
+        try {
+          stillPngBase64 = await new Promise<string | undefined>((resolve) => {
+            const video = document.createElement("video");
+            const timer = window.setTimeout(() => resolve(undefined), 8000);
+            const done = (value: string | undefined) => {
+              window.clearTimeout(timer);
+              video.removeAttribute("src");
+              video.load();
+              resolve(value);
+            };
+            video.muted = true;
+            video.playsInline = true;
+            video.preload = "auto";
+            video.onerror = () => done(undefined);
+            video.onloadeddata = () => { video.currentTime = 0.01; };
+            video.onseeked = () => {
+              void canvasPng(
+                (cx, w, h) => cx.drawImage(video, 0, 0, w, h),
+                video.videoWidth, video.videoHeight)
+                .then(done, () => done(undefined));
+            };
+            video.src = character.mediaUrl ?? "";
+          });
+        } catch { /* sem frame: servidor avisa se não houver foto */ }
+      }
+      // Animação só vai no pacote Muse; o navegador lê os bytes
+      // porque a URL do blob é relativa e o servidor não a alcança.
+      let animatedBase64: string | undefined;
+      const animatedUrl = character.mediaUrl
+        && (character.mediaKind === "video" || /\.gif(\?|$)/i.test(character.mediaUrl))
+        ? character.mediaUrl
+        : null;
+      if (format === "muse" && animatedUrl) {
+        try {
+          const res = await fetch(animatedUrl);
+          if (res.ok) {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            if (buf.length <= 12_000_000) {
+              let bin = "";
+              for (let i = 0; i < buf.length; i += 0x8000) {
+                bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+              }
+              animatedBase64 = btoa(bin);
+            }
+          }
+        } catch { /* pacote sai sem animação, com aviso do servidor */ }
+      }
+      const r = await api.exportCharacter({
+        characterId: character.id, format,
+        ...(stillPngBase64 ? { stillPngBase64 } : {}),
+        ...(animatedBase64 ? { animatedBase64 } : {}),
+      });
+      const bin = atob(r.dataBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: r.mimeType }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = r.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      const label = format === "muse" ? "Muse Model (.muse)"
+        : format === "charx" ? "CharX" : format.toUpperCase();
+      setNotice(`${character.name} exportado em ${label}: ${r.fileName} `
+        + `(${Math.max(1, Math.round(r.sizeBytes / 1024))} KB).`
+        + (r.notes.length > 0 ? ` ${r.notes.join(" ")}` : ""));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Falha ao exportar o personagem.");
+    }
+  }, []);
   // Menu … de cada chat nos Logs: renomear, arquivar/desarquivar e
   // deletar, como o ... do personagem no Histórico.
   const renameChat = useCallback(async (chatId: string, title: string) => {
@@ -1014,7 +1198,9 @@ export function App() {
           onClose={toggleSidebar}
           onToggleLogs={() => setLogsOpen((v) => !v)}
           onOpenCharacter={openCharacter}
+          onOpenPersonas={() => setDialog("personas")}
           onArchiveCharacter={(c) => void archiveCharacter(c)}
+          onExportCharacter={exportCharacter}
           onOpenDetails={(id) => { setImportReviewId(id); setDialog("import"); }} />
       )}
       {sidebarOpen && (
@@ -1051,7 +1237,8 @@ export function App() {
             onOpenArchived={() => setDialog("archived")}
             onOpenBackup={() => setDialog("backup")} />
         ) : chatId && chat.data ? (
-          <ChatPane key={chat.data.id} chat={chat.data} chats={chats} mode={chat.data.effectiveMode}
+          <ChatPane key={chat.data.id} chat={chat.data} chats={chats} personas={personas}
+            mode={chat.data.effectiveMode}
             settings={settings ?? null}
             onOpenChat={(id) => { setChatId(id); invalidate(); }}
             sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar}
@@ -1129,6 +1316,7 @@ export function App() {
 
       {dialog === "import" && (
         <ImportDialog characters={characters} initialCharacterId={importReviewId}
+          onRequestCreateChat={requestCreateChat}
           onClose={() => setDialog(null)} onImported={invalidate}
           onCreatedChat={(id) => { setDialog(null); setChatId(id); closeSidebarOnMobile(); invalidate(); }} />
       )}
@@ -1145,6 +1333,17 @@ export function App() {
       {dialog === "archived" && (
         <ArchivedDialog characters={archivedCharacters}
           onClose={() => setDialog(null)} onChanged={invalidate} setNotice={setNotice} />
+      )}
+      {dialog === "personas" && (
+        <PersonaDialog chat={null} personas={personas}
+          onClose={() => setDialog(null)}
+          onChanged={invalidate} setNotice={setNotice} />
+      )}
+      {personaPick && (
+        <PersonaPickDialog personas={personas}
+          characterName={personaPick.characterName}
+          onPick={(personaId) => void finishPersonaPick(personaId)}
+          onCancel={() => { personaPick.resolve(null); setPersonaPick(null); }} />
       )}
     </div>
   );
@@ -1232,13 +1431,16 @@ function SystemMenu({ onOpenImport, onOpenMaster, onOpenSettings, onOpenBackup, 
 // Navegar/Chat por último. Personagens mostra a lista; Mundos mostra
 // vazio, porque ainda não existe nenhum mundo criado.
 function Sidebar({ characters, chats, currentCharacterId, logsOpen,
-  creatingFor, onClose, onToggleLogs, onOpenCharacter, onArchiveCharacter, onOpenDetails }: {
+  creatingFor, onClose, onToggleLogs, onOpenCharacter, onOpenPersonas, onArchiveCharacter, onExportCharacter, onOpenDetails }: {
   characters: Character[]; chats: State["chats"];
   currentCharacterId: string | null;
   logsOpen: boolean; creatingFor: string | null;
   onClose: () => void; onToggleLogs: () => void;
   onOpenCharacter: (c: Character) => void;
+  onOpenPersonas: () => void;
   onArchiveCharacter: (c: Character) => void;
+  onExportCharacter: (c: Character,
+    format: "charx" | "json" | "png" | "muse") => Promise<void>;
   onOpenDetails: (characterId: string) => void;
 }) {
   const [collection, setCollection] = useState<"historico" | "favoritos" | "criacoes" | "grupo">("historico");
@@ -1246,6 +1448,9 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
   const [page, setPage] = useState(0);
   const [criarOpen, setCriarOpen] = useState(false);
   const [cardMenu, setCardMenu] = useState<{ id: string; top: number; left: number } | null>(null);
+  // Submenu Exportar dentro do ... do personagem: 4 formatos.
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
   const pageCount = Math.max(1, Math.ceil(characters.length / 7));
   useEffect(() => { if (page > pageCount - 1) setPage(pageCount - 1); }, [page, pageCount]);
   useEffect(() => {
@@ -1254,10 +1459,11 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
       if (!(e.target as HTMLElement).closest("[data-sidebar-popup], [data-sidebar-popup-btn]")) {
         setCriarOpen(false);
         setCardMenu(null);
+        setExportOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setCriarOpen(false); setCardMenu(null); }
+      if (e.key === "Escape") { setCriarOpen(false); setCardMenu(null); setExportOpen(false); }
     };
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
@@ -1282,7 +1488,7 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
         title="Fechar barra lateral" onClick={onClose}><Icon name="menu" /></button>
 
       <div className="container-sidebar">
-        {/* Criar: abre popup (Personagem, Persona, Mundos) — só visual por enquanto */}
+        {/* Criar: popup Personagem/Mundos (visual) e Persona (biblioteca real) */}
         <div className="relative flex w-full justify-center">
           <button type="button" data-sidebar-popup-btn className="btn-sidebar"
             aria-haspopup="menu" aria-expanded={criarOpen}
@@ -1295,8 +1501,9 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
               <button type="button" disabled title="Criar personagem — em breve">
                 <Icon name="users" /> Personagem (em breve)
               </button>
-              <button type="button" disabled title="Criar persona — em breve">
-                <Icon name="eye" /> Persona (em breve)
+              <button type="button" title="Suas personas guardadas — fichas do jogador fora dos chats"
+                onClick={() => { setCriarOpen(false); onOpenPersonas(); }}>
+                <Icon name="eye" /> Persona
               </button>
               <button type="button" disabled title="Criar mundo — em breve">
                 <Icon name="list" /> Mundos (em breve)
@@ -1367,9 +1574,10 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
                       aria-expanded={cardMenu?.id === c.id}
                       onClick={(e) => {
                         setCriarOpen(false);
+                        setExportOpen(false);
                         if (cardMenu?.id === c.id) { setCardMenu(null); return; }
                         const b = e.currentTarget.getBoundingClientRect();
-                        const menuH = 232;
+                        const menuH = 288;
                         setCardMenu({
                           id: c.id,
                           top: Math.max(8, b.bottom + menuH > window.innerHeight ? b.top - menuH - 6 : b.bottom + 6),
@@ -1420,7 +1628,37 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
 
       {/* Popup do ... do card: Gostar/Favoritar/Compartilhar só visual;
           Ver detalhes abre o pacote do importado (o que já existe) */}
-      {cardMenu && menuCharacter && (
+      {cardMenu && menuCharacter && exportOpen && (
+        <div className="menu-mensagem" data-sidebar-popup role="menu"
+          aria-label={`Exportar ${menuCharacter.name}`}
+          style={{ top: cardMenu.top, left: cardMenu.left, zIndex: 50 }}>
+          {([
+            ["charx", "CharX (.charx)", "Formato que os sites usam: card + foto"],
+            ["json", "JSON (.json)", "Card padrão, sem foto"],
+            ["png", "PNG (.png)", "Foto com o card embutido"],
+            ["muse", "Muse Model (.muse)", "Pacote do Muse, reimporta sem perda"],
+          ] as const).map(([format, label, hint]) => (
+            <button key={format} type="button" disabled={exporting !== null}
+              title={`Exportar ${menuCharacter.name} em ${label} — ${hint}`}
+              onClick={() => {
+                setExporting(format);
+                void onExportCharacter(menuCharacter, format).finally(() => {
+                  setExporting(null);
+                  setExportOpen(false);
+                  setCardMenu(null);
+                });
+              }}>
+              <Icon name="download" />
+              {exporting === format ? "Exportando…" : label}
+            </button>
+          ))}
+          <button type="button" disabled={exporting !== null}
+            onClick={() => setExportOpen(false)}>
+            <Icon name="back" /> Voltar
+          </button>
+        </div>
+      )}
+      {cardMenu && menuCharacter && !exportOpen && (
         <div className="menu-mensagem" data-sidebar-popup role="menu"
           aria-label={`Opções de ${menuCharacter.name}`}
           style={{ top: cardMenu.top, left: cardMenu.left, zIndex: 50 }}>
@@ -1443,6 +1681,11 @@ function Sidebar({ characters, chats, currentCharacterId, logsOpen,
               <Icon name="eye" /> Ver detalhes (em breve)
             </button>
           )}
+          <button type="button" aria-haspopup="menu" aria-expanded={exportOpen}
+            title={`Exportar o arquivo de ${menuCharacter.name}: CharX, JSON, PNG ou Muse Model (.muse)`}
+            onClick={() => setExportOpen(true)}>
+            <Icon name="download" /> Exportar personagem
+          </button>
           <button type="button"
             title={`Arquivar ${menuCharacter.name} — some do Histórico, sem apagar chats nem memória`}
             onClick={() => { setCardMenu(null); onArchiveCharacter(menuCharacter); }}>
@@ -1751,10 +1994,11 @@ function ChatLogs({ character, chats, currentChatId, draftChatIds, sidebarOpen, 
   );
 }
 
-function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
+function ChatPane({ chat, chats, personas, mode, settings, sidebarOpen, onToggleSidebar,
   onCreateChat, creatingChat, onOpenImport, onOpenMaster,
   onOpenSettings, onOpenBackup, onOpenArchived, onChanged, onDeleted, setNotice, onOpenChat }: {
-  chat: ChatView; chats: State["chats"]; mode: "bridge" | "demo" | "api";
+  chat: ChatView; chats: State["chats"]; personas: Persona[];
+  mode: "bridge" | "demo" | "api";
   settings: State["settings"] | null;
   onOpenChat: (id: string) => void;
   sidebarOpen: boolean; onToggleSidebar: () => void;
@@ -2023,6 +2267,18 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
   const [composerMenu, setComposerMenu] = useState(false);
   const [speechMenu, setSpeechMenu] = useState(false);
   const [chatSettings, setChatSettings] = useState(false);
+  const [personaOpen, setPersonaOpen] = useState(false);
+  // Modo automático (brilho na caixa de digitar): ligado, o personagem
+  // continua a cena sozinho, resposta atrás da outra, até desligar.
+  // Nasce desligado a cada abertura do chat — recarregar ou trocar de
+  // chat não retoma geração sozinha sem o dono ligar de novo.
+  const [autoOn, setAutoOn] = useState(false);
+  const autoFiredForRef = useRef<string | null>(null);
+  // Parar apertado enquanto o generate ainda está em voo (o job pode
+  // nem existir no servidor ainda): quando a mutação voltar, o parar
+  // é reaplicado — senão o job nascia depois do stop e a resposta
+  // chegava mesmo com o automático desligado.
+  const stopRequestedRef = useRef(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [outdatedDismissed, setOutdatedDismissed] = useState(false);
 
@@ -2252,7 +2508,7 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
   }, [menuMsg, composerMenu, speechMenu]);
 
   const generate = useMutation({
-    mutationFn: (args: { action: "send" | "edit" | "regenerate" | "continue" | "branch"; text?: string; messageId?: string; draftSnapshot?: string }) =>
+    mutationFn: (args: { action: "send" | "edit" | "regenerate" | "continue" | "branch" | "auto"; text?: string; messageId?: string; draftSnapshot?: string }) =>
       api.generate({
         chatId: chat.id, clientMsgId: clientMsgId.current,
         action: args.action, text: args.text, messageId: args.messageId,
@@ -2260,7 +2516,13 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
       }),
     onSuccess: (r, args) => {
       clientMsgId.current = crypto.randomUUID();
+      if (stopRequestedRef.current) {
+        stopRequestedRef.current = false;
+        void api.stopGeneration({ chatId: chat.id })
+          .then(() => onChanged()).catch(() => {});
+      }
       setGenError(r.error ?? "");
+      if (r.error) setAutoOn(false);
       // Enviou: limpa campo e backup deste chat — só se o texto ainda
       // for o que foi enviado (se ele já começou outra mensagem
       // enquanto enviava, o rascunho novo fica).
@@ -2273,7 +2535,9 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
       else if (args.action === "branch" && r.branchChatId) {
         setNotice(`Ramificação criada: “${r.branchTitle ?? "fork"}”. `
           + "A conversa original continua no chat anterior.");
-      } else if (r.status === "pending") {
+      } else if (r.status === "pending" && args.action !== "auto") {
+        // Automático não avisa a cada resposta: a linha de estado já
+        // mostra que está ligado e gerando.
         setNotice(r.dispatched
           ? "Muse acordado na hora — preparando a resposta…"
           : "Mensagem na fila — aguardando o Muse…");
@@ -2282,7 +2546,7 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
       if (r.branchChatId) onOpenChat(r.branchChatId);
       onChanged();
     },
-    onError: (e) => { setGenError(e instanceof Error ? e.message : "Falha ao gerar."); onChanged(); },
+    onError: (e) => { stopRequestedRef.current = false; setAutoOn(false); setGenError(e instanceof Error ? e.message : "Falha ao gerar."); onChanged(); },
   });
   const simple = useMutation({
     mutationFn: async (fn: () => Promise<unknown>) => { await fn(); },
@@ -2296,6 +2560,58 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
   const lastMessage = chat.messages[chat.messages.length - 1];
   const lastAssistantId = lastMessage?.role === "assistant" ? lastMessage.id : null;
 
+  // Automático: com ele ligado e nenhuma geração em andamento, a
+  // próxima resposta do personagem nasce sozinha depois de um respiro
+  // curto (tempo de ler/parar). Um disparo por última mensagem: o
+  // servidor também devolve a geração existente se já houver uma, sem
+  // empilhar. Erro ou parada na última resposta desliga o automático
+  // em vez de tentar de novo em loop. Enviar mensagem própria não
+  // desliga: ele continua depois da resposta dela.
+  const generateMutate = generate.mutate;
+  const lastId = lastMessage?.id ?? null;
+  const lastStatus = lastMessage?.status ?? null;
+  useEffect(() => {
+    if (!autoOn || chat.generating || generate.isPending || !lastId) return;
+    if (lastStatus === "error" || lastStatus === "interrupted") {
+      setAutoOn(false);
+      return;
+    }
+    if (lastStatus !== "complete") return;
+    if (autoFiredForRef.current === lastId) return;
+    const timer = window.setTimeout(() => {
+      autoFiredForRef.current = lastId;
+      generateMutate({ action: "auto" });
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [autoOn, chat.generating, generate.isPending, generateMutate, lastId, lastStatus]);
+  const toggleAuto = () => {
+    if (autoOn) {
+      setAutoOn(false);
+      // Parar de verdade: desliga o laço E cancela a geração atual —
+      // sempre, sem confiar no chat.generating em cache (ele pode
+      // estar atrasado e o job em voo continuava depois de desligar).
+      // Se o generate ainda está em voo, o stop é reaplicado quando
+      // ele voltar (stopRequestedRef).
+      if (generate.isPending) stopRequestedRef.current = true;
+      void api.stopGeneration({ chatId: chat.id })
+        .then(() => { setNotice("Modo automático desligado — geração parada."); onChanged(); })
+        .catch((e) => setGenError(e instanceof Error ? e.message : "Falha ao parar."));
+      return;
+    }
+    if (!lastMessage) {
+      setGenError("A cena está vazia: escreva a primeira mensagem para o automático ter de onde continuar.");
+      return;
+    }
+    if (lastMessage.status === "error" || lastMessage.status === "interrupted") {
+      setGenError("A última resposta não terminou (erro ou parada). Tente de novo ou regenere antes de ligar o automático.");
+      return;
+    }
+    autoFiredForRef.current = null;
+    setGenError("");
+    setAutoOn(true);
+    setNotice(`Modo automático ligado — ${names.chars[0] ?? character.name} continua sozinho, decidindo pela ficha dele. Toque no brilho de novo para parar.`);
+  };
+
   const send = () => {
     if (!canSend) return;
     // Enviar a própria mensagem desce uma vez (se estava no fim);
@@ -2308,8 +2624,16 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
     });
   };
   const stop = () => {
+    // Parar a geração também desliga o automático, senão o laço
+    // ligava outra resposta logo depois da parada.
+    const wasAuto = autoOn;
+    setAutoOn(false);
+    if (generate.isPending) stopRequestedRef.current = true;
     void api.stopGeneration({ chatId: chat.id })
-      .then(() => { setNotice("Geração parada."); onChanged(); })
+      .then(() => {
+        setNotice(wasAuto ? "Modo automático desligado — geração parada." : "Geração parada.");
+        onChanged();
+      })
       .catch((e) => setGenError(e instanceof Error ? e.message : "Falha ao parar."));
   };
 
@@ -2358,16 +2682,19 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const bgSrc = character.mediaKind === "image" && character.mediaUrl
-    ? character.mediaUrl
-    : null;
-  const statusText = chat.generating
+  const bgSrc = character.posterUrl
+    ?? (character.mediaKind === "image" && character.mediaUrl
+      ? character.mediaUrl
+      : null);
+  const baseStatusText = chat.generating
     ? bridge
       ? chat.bridgeStatus === "claimed" ? "Digitando…" : "Na fila — aguardando o Muse…"
       : demo ? "Gerando demonstração…" : "Gerando…"
     : chat.hot && bridge
       ? "Chat ativo · janela de 5 min"
       : demo ? "Modo demonstração" : "";
+  const statusText = [autoOn ? "Modo automático ligado" : "", baseStatusText]
+    .filter(Boolean).join(" · ");
 
   return (
     <section aria-label={`Conversa com ${character.name}`} className="relative flex min-h-0 flex-1 flex-col">
@@ -2460,9 +2787,10 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
                   setEditText(m.role === "assistant" ? stripNarratorMarkers(m.text) : m.text);
                 }}
                 onCancelEdit={() => setEditing(null)}
-                onSaveEdit={() => { setEditing(null); if (m.role === "user") followScrollRef.current = Date.now(); generate.mutate({ action: "edit", text: editText, messageId: m.id }); }}
+                onSaveEdit={() => { setAutoOn(false); setEditing(null); if (m.role === "user") followScrollRef.current = Date.now(); generate.mutate({ action: "edit", text: editText, messageId: m.id }); }}
                 onMenu={(el) => openMenu(m, el)}
                 onVariant={(id) => {
+                  setAutoOn(false);
                   // Trocar de variante não é mensagem nova: não anima
                   // nem re-digita o texto que já existia.
                   seenMsgIdsRef.current?.add(id);
@@ -2470,9 +2798,9 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
                   followScrollRef.current = Date.now();
                   simple.mutate(() => api.selectVariant({ chatId: chat.id, messageId: id }));
                 }}
-                onRegenerate={() => generate.mutate({ action: "regenerate", messageId: m.id })}
-                onContinue={() => generate.mutate({ action: "continue", messageId: m.id })}
-                onRetry={() => simple.mutate(async () => { await api.retryBridgeJob({ chatId: chat.id, messageId: m.id }); setNotice("De volta à fila — aguardando o Muse…"); })} />
+                onRegenerate={() => { setAutoOn(false); generate.mutate({ action: "regenerate", messageId: m.id }); }}
+                onContinue={() => { setAutoOn(false); generate.mutate({ action: "continue", messageId: m.id }); }}
+                onRetry={() => { setAutoOn(false); simple.mutate(async () => { await api.retryBridgeJob({ chatId: chat.id, messageId: m.id }); setNotice("De volta à fila — aguardando o Muse…"); }); }} />
             ))}
           </div>
         </div>
@@ -2641,12 +2969,17 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
                 aria-label={director ? "Desligar modo diretor" : "Ligar modo diretor"}
                 title={director ? "Modo diretor ligado — clique para desligar" : "Direção ao diretor (sem precisar de /): ordem executa na cena, pergunta ele responde"}
                 onClick={toggleDirector}><Icon name="megaphone" /></button>
-              <button type="button" disabled title="Escreva por mim — em breve"
-                aria-label="Escreva por mim (em breve)"><Icon name="sparkles" /></button>
+              <button type="button" className={autoOn ? "automatico-ativo" : ""}
+                aria-pressed={autoOn}
+                title={autoOn
+                  ? "Modo automático ligado — clique para parar"
+                  : `Modo automático: ${names.chars[0] ?? character.name} continua a cena sozinho, decidindo pela ficha dele, até você parar`}
+                aria-label={autoOn ? "Desligar modo automático" : "Ligar modo automático"}
+                onClick={toggleAuto}><Icon name="sparkles" /></button>
             </div>
           </div>
           <div className="container-dialogo">
-            {chat.generating ? (
+            {chat.generating || generate.isPending ? (
               <button type="button" className="capsular enviar parar"
                 aria-label={bridge ? "Parar e cancelar a resposta" : "Parar a geração"}
                 title="Parar" onClick={stop}><Icon name="stop" /></button>
@@ -2655,12 +2988,23 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
                 aria-label={director ? "Enviar para o diretor" : "Enviar mensagem"}
                 title="Enviar (Enter) · Ctrl+Enter quebra linha"><Icon name="send" /></button>
             )}
-            <button type="button" className="capsular" title={`Persona: ${names.user}`}
-              aria-label={`Persona ${names.user} — abrir nomes no RP`}
-              onClick={() => setChatSettings(true)}>
+            <button type="button" className="capsular"
+              title={personas.length === 0
+                ? "Criar sua persona — ficha do jogador guardada fora do chat"
+                : chat.persona
+                  ? `Sua persona neste chat: ${chat.persona.name} — trocar ou editar a ficha guardada`
+                  : "Escolher a persona deste chat"}
+              aria-label={personas.length === 0
+                ? "Criar sua persona"
+                : chat.persona
+                  ? `Sua persona neste chat — ${chat.persona.name}`
+                  : "Escolher a persona deste chat"}
+              onClick={() => setPersonaOpen(true)}>
               <span className="flex h-full w-full items-center justify-center text-xl font-semibold text-white"
                 style={{ background: "linear-gradient(160deg, #7c3aed, #2e1065)" }} aria-hidden="true">
-                {names.user.slice(0, 1).toUpperCase()}
+                {personas.length === 0
+                  ? "+"
+                  : (chat.persona?.name ?? names.user).slice(0, 1).toUpperCase()}
               </span>
             </button>
           </div>
@@ -2686,6 +3030,7 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
                 : `Criar ramificação a partir daqui — chat novo “${character.name} fork #${menuIndex}” com a conversa até esta mensagem; o original fica intacto`}
             onClick={() => {
               const target = menuTarget;
+              setAutoOn(false);
               setMenuMsg(null);
               generate.mutate({ action: "branch", messageId: target.id });
             }}>
@@ -2751,6 +3096,7 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
               className="rounded-lg bg-[var(--danger)] px-3 py-1.5 text-sm font-semibold text-white"
               onClick={() => {
                 const target = confirmDeleteMsg;
+                setAutoOn(false);
                 setConfirmDeleteMsg(null);
                 if (editing === target.id) setEditing(null);
                 simple.mutate(async () => {
@@ -2777,6 +3123,11 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
         <MemoryPanel chat={chat} onClose={() => setMemoryOpen(false)}
           onChanged={onChanged} setNotice={setNotice} />
       )}
+      {personaOpen && (
+        <PersonaDialog chat={chat} personas={personas}
+          onClose={() => setPersonaOpen(false)}
+          onChanged={onChanged} setNotice={setNotice} />
+      )}
       {chatSettings && (
         <ChatSettingsDialog chat={chat} chats={chats} names={names} branchEdit={branchEdit}
           settings={settings}
@@ -2795,10 +3146,7 @@ function ChatPane({ chat, chats, mode, settings, sidebarOpen, onToggleSidebar,
   );
 }
 
-function MessageBubble({ m, index, character, names, modelLabel, busy, bridge, branchEdit,
-  surge, onSurgeEnd, typeMode, typingSecs, narratorStyle,
-  isLastAssistant, isLastMessage, pairFirst, editing, editText, setEditText, onEdit, onCancelEdit, onSaveEdit,
-  onMenu, onVariant, onRegenerate, onContinue, onRetry }: {
+interface MessageBubbleProps {
   m: Msg; index: number; character: Character; names: ChatNames; modelLabel: string;
   surge: "suave" | "normal" | null; onSurgeEnd: () => void;
   typeMode: TypeMode; typingSecs: number | null; narratorStyle: NarratorStyle;
@@ -2808,7 +3156,11 @@ function MessageBubble({ m, index, character, names, modelLabel, busy, bridge, b
   onEdit: () => void; onCancelEdit: () => void; onSaveEdit: () => void;
   onMenu: (el: HTMLElement) => void; onVariant: (id: string) => void;
   onRegenerate: () => void; onContinue: () => void; onRetry: () => void;
-}) {
+}
+function MessageBubbleInner({ m, index, character, names, modelLabel, busy, bridge, branchEdit,
+  surge, onSurgeEnd, typeMode, typingSecs, narratorStyle,
+  isLastAssistant, isLastMessage, pairFirst, editing, editText, setEditText, onEdit, onCancelEdit, onSaveEdit,
+  onMenu, onVariant, onRegenerate, onContinue, onRetry }: MessageBubbleProps) {
   const mine = m.role === "user";
   const agent = m.kind === "agent";
   const narratorKind = m.kind === "narrator";
@@ -2945,7 +3297,7 @@ function MessageBubble({ m, index, character, names, modelLabel, busy, bridge, b
             <button type="button" aria-label={`Editar mensagem #${index}`} title="Editar"
               disabled={busy} onClick={onEdit}><Icon name="edit" /></button>
             {discreet === "narrador" && isLastAssistant && (
-              <button type="button" aria-label="Continuar esta narração" title="Continuar"
+              <button type="button" aria-label="Continuar esta narração em card novo" title="Continuar em card novo"
                 disabled={busy} onClick={onContinue}><Icon name="continue" /></button>
             )}
             <button type="button" data-menu-btn aria-label={`Mais opções da mensagem #${index}`}
@@ -3000,7 +3352,7 @@ function MessageBubble({ m, index, character, names, modelLabel, busy, bridge, b
           <button type="button" aria-label={`Editar mensagem #${index}`} title="Editar"
             disabled={busy} onClick={onEdit}><Icon name="edit" /></button>
           {isLastAssistant && (
-            <button type="button" aria-label="Continuar esta resposta" title="Continuar"
+            <button type="button" aria-label="Continuar esta resposta em card novo" title="Continuar em card novo"
               disabled={busy} onClick={onContinue}><Icon name="continue" /></button>
           )}
           <button type="button" data-menu-btn aria-label={`Mais opções da mensagem #${index}`}
@@ -3036,6 +3388,348 @@ function MessageBubble({ m, index, character, names, modelLabel, busy, bridge, b
 
       {paginator}
     </article>
+  );
+}
+// Card memoizado por VALOR (não por identidade): digitar no campo e o
+// polling da geração re-renderizam o ChatPane, mas os cards que não
+// mudaram não re-renderizam nem re-tokenizam o texto — era isso que
+// fazia o campo travar/perder tecla durante a geração em chat longo.
+// Callbacks são ignorados na comparação: eles fecham sobre a mesma
+// mensagem (id/texto/status iguais = mesmo comportamento) e sobre
+// estado estável do pai; editText só conta no card em edição.
+const MessageBubble = memo(MessageBubbleInner, (a, b) =>
+  a.index === b.index && a.modelLabel === b.modelLabel
+  && a.surge === b.surge && a.typeMode === b.typeMode
+  && a.typingSecs === b.typingSecs && a.narratorStyle === b.narratorStyle
+  && a.busy === b.busy && a.bridge === b.bridge && a.branchEdit === b.branchEdit
+  && a.isLastAssistant === b.isLastAssistant && a.isLastMessage === b.isLastMessage
+  && a.pairFirst === b.pairFirst && a.editing === b.editing
+  && (!a.editing || a.editText === b.editText)
+  && a.names.user === b.names.user
+  && a.names.chars.join("\0") === b.names.chars.join("\0")
+  && a.character.id === b.character.id && a.character.name === b.character.name
+  && a.character.color === b.character.color
+  && a.character.mediaUrl === b.character.mediaUrl
+  && a.character.mediaKind === b.character.mediaKind
+  && a.character.posterUrl === b.character.posterUrl
+  && a.character.customMedia === b.character.customMedia
+  && a.character.bundledMedia === b.character.bundledMedia
+  && a.m.id === b.m.id && a.m.role === b.m.role && a.m.kind === b.m.kind
+  && a.m.text === b.m.text && a.m.status === b.m.status
+  && a.m.createdAt === b.m.createdAt
+  && a.m.siblingIndex === b.m.siblingIndex && a.m.siblingCount === b.m.siblingCount
+  && a.m.prevSiblingId === b.m.prevSiblingId && a.m.nextSiblingId === b.m.nextSiblingId
+  && a.m.groupId === b.m.groupId && a.m.jobStatus === b.m.jobStatus
+  && a.m.bridgeError === b.m.bridgeError);
+
+// Biblioteca de personas do jogador: fichas guardadas fora do chat
+// (apagar um chat não limpa a ficha), abertas pelo botão ao lado do
+// enviar ou pelo Criar → Persona da barra lateral. Sem nenhuma ficha,
+// o estado vazio mostra o botão de + para criar a primeira. Campos do
+// dono: nome, persona, aparência, gosta, não gosta e extra/especial —
+// rótulos neutros, servindo solo e grupo. Com chat aberto, dá para
+// escolher qual persona vale nele e trocar depois; editar a ficha
+// guardada vale para os chats que usam ela, sem apagar chat nenhum.
+function PersonaDialog({ chat, personas, onClose, onChanged, setNotice }: {
+  chat: ChatView | null; personas: Persona[];
+  onClose: () => void; onChanged: () => void; setNotice: (s: string) => void;
+}) {
+  // editing: null = lista; "new" = criando; senão o id da ficha editada.
+  const [editing, setEditing] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    name: "", persona: "", appearance: "", likes: "", dislikes: "", extra: "",
+  });
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [localError, setLocalError] = useState("");
+  const currentId = chat?.personaId ?? null;
+
+  const startNew = () => {
+    setForm({ name: "", persona: "", appearance: "", likes: "", dislikes: "", extra: "" });
+    setLocalError("");
+    setEditing("new");
+  };
+  const startEdit = (p: Persona) => {
+    setForm({
+      name: p.name, persona: p.persona, appearance: p.appearance,
+      likes: p.likes, dislikes: p.dislikes, extra: p.extra,
+    });
+    setLocalError("");
+    setEditing(p.id);
+  };
+  const save = async () => {
+    if (!form.name.trim()) {
+      setLocalError("O nome da persona não pode ficar vazio.");
+      return;
+    }
+    setSaving(true);
+    setLocalError("");
+    try {
+      const creating = editing === "new";
+      await api.savePersonaCard({
+        ...(creating ? {} : { id: editing ?? undefined }),
+        // Ficha nova criada de dentro de um chat já entra valendo nele.
+        ...(creating && chat ? { chatId: chat.id } : {}),
+        name: form.name.trim(), persona: form.persona.trim(),
+        appearance: form.appearance.trim(), likes: form.likes.trim(),
+        dislikes: form.dislikes.trim(), extra: form.extra.trim(),
+      });
+      setNotice(creating
+        ? (chat
+          ? `Persona “${form.name.trim()}” criada e valendo neste chat — guardada fora dele, apagar o chat não limpa a ficha.`
+          : `Persona “${form.name.trim()}” criada e guardada na biblioteca.`)
+        : `Persona “${form.name.trim()}” salva — vale nas próximas respostas dos chats que usam ela.`);
+      onChanged();
+      setEditing(null);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Falha ao salvar a persona.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const choose = async (persona: Persona | null) => {
+    if (!chat) return;
+    setBusyId(persona?.id ?? "none");
+    setLocalError("");
+    try {
+      await api.setChatPersona({ chatId: chat.id, personaId: persona?.id ?? null });
+      setNotice(persona
+        ? `Persona “${persona.name}” valendo neste chat.`
+        : "Este chat ficou sem persona.");
+      onChanged();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Falha ao escolher a persona.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+  const remove = async (persona: Persona) => {
+    setBusyId(persona.id);
+    setLocalError("");
+    try {
+      await api.deletePersonaCard({ id: persona.id });
+      setNotice(`Persona “${persona.name}” apagada da biblioteca. Chats que usavam ela ficaram sem persona, sem apagar mensagem nenhuma.`);
+      setConfirmDeleteId(null);
+      onChanged();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Falha ao apagar a persona.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (editing !== null) {
+    const creating = editing === "new";
+    const field = (
+      key: keyof typeof form, label: string, rows: number, placeholder: string,
+    ) => (
+      <>
+        <label className="mb-1 block text-sm font-semibold" htmlFor={`persona-${key}`}>
+          {label}
+        </label>
+        <textarea {...FIELDS.savePersonaCard[key]} id={`persona-${key}`}
+          aria-label={label} className={`${inputCls} mb-3`} rows={rows}
+          placeholder={placeholder}
+          value={form[key]}
+          onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+      </>
+    );
+    return (
+      <Modal title={creating ? "Nova persona" : `Editar persona — ${form.name || "ficha guardada"}`}
+        onClose={onClose}>
+        <p className="mb-3 text-xs text-[var(--dim)]">
+          Ficha do jogador guardada fora dos chats: apagar um chat não limpa
+          a persona. Quem está na cena recebe estes campos nas respostas dos
+          chats que usam ela; campo vazio não entra.
+        </p>
+        <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+          <label className="mb-1 block text-sm font-semibold" htmlFor="persona-name">
+            Nome
+          </label>
+          <input {...FIELDS.savePersonaCard.name} id="persona-name"
+            aria-label="Nome da persona" className={`${inputCls} mb-3`}
+            placeholder="Como esta persona se chama na história"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          {field("persona", "Persona", 3,
+            "Quem é esta persona: jeito, papel na história, manias…")}
+          {field("appearance", "Aparência", 3,
+            "Como esta persona é por fora: altura, cabelo, roupa, marcas…")}
+          {field("likes", "Gosta", 2,
+            "O que esta persona gosta, na cena e fora dela…")}
+          {field("dislikes", "Não gosta", 2,
+            "O que esta persona não gosta, não quer ou não aceita…")}
+          {field("extra", "Extra/especial", 2,
+            "Qualquer outra coisa que quem está na cena deva saber…")}
+          {localError && <p role="alert" className="mb-2 text-sm text-[var(--danger)]">{localError}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className={btnPrimary} disabled={saving}>
+              {saving ? "Salvando…" : creating ? "Criar persona" : "Salvar persona"}
+            </button>
+            <button type="button" className={btn} disabled={saving}
+              onClick={() => setEditing(null)}>Voltar</button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="Suas personas" onClose={onClose}>
+      <p className="mb-3 text-xs text-[var(--dim)]">
+        Fichas do jogador guardadas fora dos chats — apagar um chat não
+        limpa a persona.
+        {chat
+          ? " Escolha qual persona vale neste chat; dá para trocar depois."
+          : " Ao criar um chat novo com mais de uma ficha, você escolhe qual persona usar."}
+      </p>
+      {personas.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 py-6 text-center">
+          <p className="text-sm text-[var(--dim)]">
+            Nenhuma persona guardada ainda.
+          </p>
+          <button type="button" aria-label="Criar persona" title="Criar persona"
+            className="flex h-16 w-16 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-3xl font-semibold text-[var(--text)]"
+            onClick={startNew}>
+            <span className="[&_svg]:h-8 [&_svg]:w-8"><Icon name="plus" /></span>
+          </button>
+          <button type="button" className={btnPrimary} onClick={startNew}>
+            Criar persona
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col gap-2">
+            {personas.map((p) => {
+              const active = chat !== null && p.id === currentId;
+              const summary = [p.persona, p.appearance].filter(Boolean).join(" · ");
+              return (
+                <div key={p.id}
+                  className="rounded-[10px] border border-[var(--border)] bg-[var(--painel)] px-3 py-2.5"
+                  style={active ? { borderColor: "var(--selecao)" } : undefined}>
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-base font-semibold text-white"
+                      style={{ background: "linear-gradient(160deg, #7c3aed, #2e1065)" }}
+                      aria-hidden="true">
+                      {p.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold">
+                        {p.name}
+                        {active ? <span className="ml-2 text-xs font-normal text-[var(--dim)]">neste chat</span> : null}
+                      </span>
+                      {summary && (
+                        <span className="block truncate text-xs text-[var(--dim)]">{summary}</span>
+                      )}
+                    </span>
+                  </div>
+                  {confirmDeleteId === p.id ? (
+                    <div className="mt-2">
+                      <p className="mb-2 text-sm">
+                        Apagar a persona “{p.name}” da biblioteca? Chats que
+                        usam ela ficam sem persona, sem apagar mensagem nenhuma.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={busyId === p.id}
+                          className="rounded-lg bg-[var(--danger)] px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                          onClick={() => void remove(p)}>
+                          {busyId === p.id ? "Apagando…" : "Confirmar exclusão"}
+                        </button>
+                        <button type="button" className={btn} disabled={busyId === p.id}
+                          onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {chat && !active && (
+                        <button type="button" className={btnPrimary} disabled={busyId !== null}
+                          aria-label={`Usar a persona ${p.name} neste chat`}
+                          onClick={() => void choose(p)}>
+                          {busyId === p.id ? "Escolhendo…" : "Usar neste chat"}
+                        </button>
+                      )}
+                      <button type="button" className={btn} disabled={busyId !== null}
+                        aria-label={`Editar a persona ${p.name}`}
+                        onClick={() => startEdit(p)}>
+                        Editar
+                      </button>
+                      <button type="button" className={btn} disabled={busyId !== null}
+                        aria-label={`Apagar a persona ${p.name}`}
+                        onClick={() => setConfirmDeleteId(p.id)}>
+                        Apagar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" className={btnPrimary} onClick={startNew}>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="[&_svg]:h-4 [&_svg]:w-4"><Icon name="plus" /></span>
+                Nova persona
+              </span>
+            </button>
+            {chat && currentId && (
+              <button type="button" className={btn} disabled={busyId !== null}
+                onClick={() => void choose(null)}>
+                {busyId === "none" ? "Tirando…" : "Sem persona neste chat"}
+              </button>
+            )}
+            <button type="button" className={btn} onClick={onClose}>Fechar</button>
+          </div>
+        </>
+      )}
+      {localError && <p role="alert" className="mt-2 text-sm text-[var(--danger)]">{localError}</p>}
+    </Modal>
+  );
+}
+
+// Escolha da persona ao criar um chat novo (só aparece com mais de uma
+// ficha na biblioteca; com uma só, ela entra sem fricção).
+function PersonaPickDialog({ personas, characterName, onPick, onCancel }: {
+  personas: Persona[]; characterName: string;
+  onPick: (personaId: string | null) => void; onCancel: () => void;
+}) {
+  return (
+    <Modal title="Escolha a persona" onClose={onCancel}>
+      <p className="mb-3 text-sm text-[var(--dim)]">
+        Qual persona você vai usar no chat novo com {characterName}?
+      </p>
+      <div className="flex flex-col gap-2">
+        {personas.map((p) => {
+          const summary = [p.persona, p.appearance].filter(Boolean).join(" · ");
+          return (
+            <button key={p.id} type="button"
+              aria-label={`Usar a persona ${p.name} no chat novo`}
+              className="flex items-center gap-3 rounded-[10px] border border-[var(--border)] bg-[var(--painel)] px-3 py-2.5 text-left"
+              onClick={() => onPick(p.id)}>
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-base font-semibold text-white"
+                style={{ background: "linear-gradient(160deg, #7c3aed, #2e1065)" }}
+                aria-hidden="true">
+                {p.name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold">{p.name}</span>
+                {summary && (
+                  <span className="block truncate text-xs text-[var(--dim)]">{summary}</span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={btn} onClick={() => onPick(null)}>
+          Criar sem persona
+        </button>
+        <button type="button" className={btn} onClick={onCancel}>
+          Cancelar
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -3690,6 +4384,13 @@ function MemoryPanel({ chat, onClose, onChanged, setNotice }: {
                     {data.lastPacket.compiled.contraRegraStatus
                       ? ` · Contra-regra ${data.lastPacket.compiled.contraRegraStatus === "approved" ? "aprovado" : "proposto"}` : ""}
                   </p>
+                  <p className="mb-2 text-xs text-[var(--dim)]">
+                    Ficha do jogador: {data.lastPacket.compiled.persona.included
+                      ? `entrou no pacote (${data.lastPacket.compiled.persona.fields
+                          .map((f) => ({ who: "sobre mim (aparência e jeito)", relation: "relação com quem está na cena", limits: "limites e gostos" } as Record<string, string>)[f] ?? f)
+                          .join(", ")})`
+                      : "não entrou (campos vazios)"}
+                  </p>
                   {Object.keys(data.lastPacket.compiled.layerMetrics).length > 0 && (
                     <p className="mb-2 text-xs text-[var(--dim)]">
                       Camadas do personagem: {Object.entries(data.lastPacket.compiled.layerMetrics)
@@ -3773,10 +4474,16 @@ const COLOR_SOURCE_LABEL: Record<string, string> = {
   favorita: "cor favorita da ficha",
   imagem: "predominante da imagem",
   padrao: "padrão",
+  muse: "restaurada da exportação do Space",
 };
 
-function ImportDialog({ characters, initialCharacterId, onClose, onImported, onCreatedChat }: {
+function ImportDialog({ characters, initialCharacterId, onRequestCreateChat, onClose, onImported, onCreatedChat }: {
   characters: Character[]; initialCharacterId: string | null;
+  // Criar chat passa pela escolha de persona quando há mais de uma ficha.
+  onRequestCreateChat: (
+    characterId: string,
+    mode: "solo" | "clone" | "transplant" | "visitor",
+  ) => Promise<string | null>;
   onClose: () => void; onImported: () => void; onCreatedChat: (id: string) => void;
 }) {
   const qc = useQueryClient();
@@ -3858,8 +4565,9 @@ function ImportDialog({ characters, initialCharacterId, onClose, onImported, onC
         No Wyvern, baixe o personagem pelos botões <strong>Download PNG</strong>,{" "}
         <strong>Download CharX</strong> ou <strong>Download JSON</strong> abaixo da foto
         dele e envie o arquivo aqui — CharX e PNG já trazem a foto junto, JSON vem sem
-        foto. Também dá para colar um card padrão ou texto com seções, ou enviar
-        .json/.txt/.md. No <strong>solo</strong>, a ficha entra inteira em toda resposta,
+        foto. O pacote <strong>Muse Model (.muse)</strong> exportado daqui também
+        entra e restaura arquivos, cor, aberturas e mídia sem perda. Também dá
+        para colar um card padrão ou texto com seções, ou enviar .json/.txt/.md. No <strong>solo</strong>, a ficha entra inteira em toda resposta,
         como no site de origem — sem fila de classificação. O <strong>Contra-regra</strong>{" "}
         só organiza (nunca altera a ficha): separa nas três pilhas para
         transplante/visitante e busca a cor favorita ou a predominante da foto.
@@ -3910,8 +4618,8 @@ function ImportDialog({ characters, initialCharacterId, onClose, onImported, onC
           Importar card colado
         </button>
         <label className={`${btn} cursor-pointer`}>
-          Enviar arquivo (JSON, CharX ou PNG)…
-          <input type="file" accept=".json,.charx,.txt,.md,image/png,application/json"
+          Enviar arquivo (JSON, CharX, PNG ou Muse .muse)…
+          <input type="file" accept=".json,.charx,.muse,.txt,.md,image/png,application/json"
             className="sr-only" aria-label="Arquivo do card" onChange={onFile} />
         </label>
         <select aria-label="Abrir pacote de personagem importado" className={`${inputCls} w-auto`}
@@ -4182,8 +4890,8 @@ function ImportDialog({ characters, initialCharacterId, onClose, onImported, onC
                 disabled={act.isPending
                   || (mode === "transplant" && contra?.status !== "approved")}
                 onClick={() => act.mutate(async () => {
-                  const created = await api.createChat({ characterId: reviewId, mode });
-                  onCreatedChat(created.id);
+                  const id = await onRequestCreateChat(reviewId ?? "", mode);
+                  if (id) onCreatedChat(id);
                 })}>
                 Criar chat com {data.name}
               </button>
