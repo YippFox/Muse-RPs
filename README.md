@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0a0e1a,50:0d2137,100:c89b3c&height=200&section=header&text=Muse%20RP&fontSize=72&fontColor=c89b3c&fontAlignY=38&desc=Roleplay%20Space%20for%20Muse&descAlignY=56&descSize=18" alt="Muse RP" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0a0e1a,50:0d2137,100:c89b3c&height=200&section=header&text=Muse-RPs&fontSize=72&fontColor=c89b3c&fontAlignY=38&desc=Roleplay%20Space%20for%20Muse&descAlignY=56&descSize=18" alt="Muse-RPs" />
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 
 ## About the Project
 
-**Muse RP** is a private roleplay Space for Muse, focused on long conversations with characters that remember. The main goal is to keep character, scene and memory under the owner's control: characters are imported or created from blank templates, each chat carries its own living memory, and a master file holds the general rules every character follows — with declared strength, so a character can override a default without breaking a hard rule.
+**Muse-RPs** is a private roleplay Space for Muse, focused on long conversations with characters that remember. The main goal is to keep character, scene and memory under the owner's control: characters are imported or created from blank templates, each chat carries its own living memory, and a master file holds the general rules every character follows — with declared strength, so a character can override a default without breaking a hard rule.
 
 The installation starts **empty**. No character, chat, memory or API key ships with the project; everything you import or create stays in your own account.
 
@@ -111,11 +111,11 @@ This repository holds **only code and documentation**. Characters, chats, memory
 
 ## License
 
-No license has been defined yet.
+This project is licensed under [CC BY-NC 4.0](LICENSE): you may use, copy and adapt it with credit, but not sell it or use it commercially.
 
 ## Legal Notice
 
-Muse RP is an **unofficial** project and has no affiliation with Anthropic. Muse and all its intellectual property belong to Anthropic.
+Muse-RPs is an **unofficial** project and has no affiliation with Anthropic. Muse and all its intellectual property belong to Anthropic.
 
 <p align="center">
   <img src="https://capsule-render.vercel.app/api?type=waving&color=0:c89b3c,50:0d2137,100:0a0e1a&height=120&section=footer" alt="" />
