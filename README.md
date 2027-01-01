@@ -83,7 +83,6 @@ The full manual, including the ready-to-paste text for your Muse and the update 
 ```
 INSTALACAO.md                 installation and update manual
 RELATORIO-SANITIZACAO.md      what ships and what stays out
-PATCH-0.2.3-para-0.2.4.md     current version notes
 modelos/personagem/           blank templates to create a character
 space-de-rp/                  Space source code
   client/                     interface

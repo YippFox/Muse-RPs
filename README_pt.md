@@ -83,7 +83,6 @@ O manual completo, com o texto pronto para colar no seu Muse e o procedimento de
 ```
 INSTALACAO.md                 manual de instalação e atualização
 RELATORIO-SANITIZACAO.md      o que entra e o que fica fora
-PATCH-0.2.3-para-0.2.4.md     notas da versão atual
 modelos/personagem/           modelos em branco para criar personagem
 space-de-rp/                  código-fonte do Space
   client/                     interface
