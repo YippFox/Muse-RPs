@@ -1,0 +1,8 @@
+{
+  "description": "Um aplicativo privado de conversas de roleplay com personagens pré-criados, chats salvos por personagem e formatação de ações.",
+  "entry": "client/dist/index.html",
+  "name": "Space de RP",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "space-de-rp"
+}
