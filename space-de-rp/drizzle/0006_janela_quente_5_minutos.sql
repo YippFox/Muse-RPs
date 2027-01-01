@@ -1,0 +1,1 @@
+ALTER TABLE chats ADD COLUMN hot_until INTEGER;
