@@ -82,7 +82,6 @@ The full manual, including the ready-to-paste text for your Muse and the update 
 
 ```
 INSTALACAO.md                 installation and update manual
-RELATORIO-SANITIZACAO.md      what ships and what stays out
 modelos/personagem/           blank templates to create a character
 space-de-rp/                  Space source code
   client/                     interface
