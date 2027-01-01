@@ -34,7 +34,7 @@ Vem **só o projeto**:
 - as regras do projeto, como seed do arquivo mestre (seção própria abaixo);
 - modelos em branco para criar personagem do zero, sem importar;
 - um ícone genérico da interface;
-- este manual e o relatório de sanitização.
+- este manual.
 
 **Não vem** nenhum dado de uso: nenhum personagem, nenhum chat, nenhuma
 mensagem, nenhuma memória, nenhuma foto ou mídia de personagem, nenhum
@@ -47,7 +47,6 @@ zero, na sua conta.
 
 ```
 INSTALACAO.md              <- este manual
-RELATORIO-SANITIZACAO.md   <- o que foi incluído/excluído, por categoria
 modelos/personagem/        <- modelos em branco p/ criar personagem do zero
   README.md, IDENTITY.md, SOUL.md, FICHA.md, MEMORIA.md,
   FALAS-INICIAIS.md, AVATAR.md
